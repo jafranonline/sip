@@ -4,7 +4,7 @@ A small macOS menu bar app for developers using Claude Code on a Claude subscrip
 
 ## What it does
 
-- **Menu bar**: per account, session usage and time to reset. One account: `36% · 1h20`. Several: `P 36% · 1h20  O 5% · 2h10`. Turns red at 90% or when paused. The menu adds weekly usage, pace (`Pace 7%/h · limit at 18:10`) and a credits switch per account.
+- **Menu bar**: per account, session usage and time to reset. One account: `36% · 1h20`. Several: `P 36% · 1h20  O 5% · 2h10`. Turns red at 90% or when paused. The menu adds weekly usage, pace (`Pace 7%/h · limit at 18:10`), the last context tip, the next auto-start, a Schedule submenu (add or remove times, pause, start a session now) and a credits switch per account. It redraws as soon as new usage arrives and refreshes on wake.
 - **Session start**: at each of an account's `start_times` it sends "Hi" to Claude Code (Haiku) if no session is running, so the 5-hour window starts when you want it to.
 - **High-usage alert**: a macOS notification once per window when the session passes `alert_percent` with enough time left.
 - **Credit guard**: with "Allow usage credits" off, as soon as the 5-hour, weekly or a model-specific limit is reached, or credits start being spent, every Claude Code process on that account is frozen and new prompts are refused. Everything resumes on its own at the reset.
@@ -28,7 +28,7 @@ $EDITOR claude-usage/config.json
 
 `./uninstall.sh` removes the jobs, hooks and statusline and unfreezes anything paused.
 
-After editing `config.json` later: changes to limits, alerts and `credits_allowed` apply on the next check. After changing `start_times`, use "Apply schedule" in the menu. Adding or removing an account needs `./install.sh`.
+After editing `config.json` later: changes to limits, alerts and `credits_allowed` apply on the next check. Start times are easiest to change from the Schedule submenu, which saves and reloads the schedule at once; after editing `start_times` by hand, add or remove any time in the menu or run `usage_guard.py schedule`. Adding or removing an account needs `./install.sh`.
 
 ## Config (`claude-usage/config.json`)
 
@@ -50,6 +50,7 @@ After editing `config.json` later: changes to limits, alerts and `credits_allowe
 | `claude_config_dir` | Claude Code config dir of the account (`CLAUDE_CONFIG_DIR`). |
 | `start_times` | `HH:MM` list for session starts. Empty for none. |
 | `credits_allowed` | `false`: the credit guard is active. The menu toggles this. |
+| `schedule_paused` | `true`: scheduled starts are skipped; times are kept. The menu toggles this. |
 | `alert_percent`, `alert_min_remaining_minutes` | High-usage alert threshold. |
 | `check_interval_minutes` | Normal usage check interval. Drops to 1 minute at 90%+ and while paused. |
 | `context_warn_tokens` | Context size where the statusline turns yellow and the `/compact` hint appears. |

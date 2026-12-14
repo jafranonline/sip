@@ -2,10 +2,11 @@
 """Sip claude-usage module: watch Claude plan usage per account, start sessions on schedule,
 and keep Claude Code off usage credits.
 
-usage_guard.py start <account>  send "Hi" if the account's 5-hour session is empty
+usage_guard.py start <account> [--now]  send "Hi" if the account's 5-hour session is empty;
+                                        skipped while schedule_paused unless --now (menu "Start session now")
 usage_guard.py check            scheduled every minute; per account fetches usage when due, alerts, pauses, resumes
 usage_guard.py refresh          fetch usage now for every account (menu "Refresh now")
-usage_guard.py schedule         rewrite the session-start agents from config.json (menu "Apply schedule")
+usage_guard.py schedule         rewrite the session-start agents from config.json (run by the menu after a schedule edit)
 usage_guard.py install          write and load all agents, hooks and statusline from config.json
 usage_guard.py uninstall        remove agents, hooks and statusline, resume anything paused
 """
@@ -49,6 +50,7 @@ FAST_FROM_PERCENT = 90.0
 
 ACCOUNT_DEFAULTS = {
     "start_times": [],
+    "schedule_paused": False,
     "credits_allowed": False,
     "alert_percent": 90,
     "alert_min_remaining_minutes": 60,
@@ -146,8 +148,9 @@ def validate_account(index: int, entry: object) -> dict:
     bad = [t for t in times if not START_TIME.fullmatch(str(t))] if isinstance(times, list) else [times]
     if bad:
         sys.exit(f"{where} ({name}): start_times must be a list of HH:MM, got {bad}")
-    if not isinstance(account["credits_allowed"], bool):
-        sys.exit(f"{where} ({name}): credits_allowed must be true or false")
+    for key in ("credits_allowed", "schedule_paused"):
+        if not isinstance(account[key], bool):
+            sys.exit(f"{where} ({name}): {key} must be true or false")
     for key in ("alert_percent", "alert_min_remaining_minutes"):
         if not isinstance(account[key], (int, float)) or isinstance(account[key], bool) or account[key] < 0:
             sys.exit(f"{where} ({name}): {key} must be a non-negative number")
@@ -458,28 +461,35 @@ def claude_binary() -> str:
     return found
 
 
-def start(name: str) -> None:
+def start(name: str, manual: bool = False) -> None:
+    """Send "Hi" when no session window is running; prints a one-line result for the menu app."""
     account = find_account(load_config(), name)
+    if account["schedule_paused"] and not manual:
+        log("start_skipped", account=name, reason="schedule_paused")
+        print("Schedule paused, start skipped")
+        return
     now = dt.datetime.now(dt.timezone.utc)
     try:
         session = fetch_usage(account)["five_hour"]
     except UsageError as exc:
         log("start_usage_unknown", account=name, error=str(exc), action="sending hi anyway")
-        send_hi(account)
+        print(send_hi(account))
         return
     if session_is_empty(session, now):
         log("start_session_empty", account=name, utilization=session.get("utilization"))
-        send_hi(account)
+        print(send_hi(account))
     else:
         log("start_session_active", account=name, utilization=session.get("utilization"),
             resets_at=session.get("resets_at"))
+        print(f"Session already running, resets {parse_time(session['resets_at']).astimezone():%H:%M}")
 
 
-def send_hi(account: dict) -> None:
+def send_hi(account: dict) -> str:
+    """Starts the session and returns the result line; a failure is logged, notified and exits non-zero."""
     name = account["name"]
     if state_file(account, "pause.json").exists():
         log("hi_skipped", account=name, reason="paused")
-        return
+        return "Claude Code is paused at a limit, session not started"
     env = {**os.environ}
     if is_default_dir(account["claude_config_dir"]):
         env.pop("CLAUDE_CONFIG_DIR", None)
@@ -491,12 +501,13 @@ def send_hi(account: dict) -> None:
     except (OSError, subprocess.TimeoutExpired) as exc:
         log("hi_failed", account=name, error=repr(exc))
         notify(account, "Sip", f"Session start failed: {exc}")
-        return
+        sys.exit(f"session start failed: {exc}")
     if result.returncode != 0:
         log("hi_failed", account=name, code=result.returncode, stderr=result.stderr.strip()[-300:])
         notify(account, "Sip", "Session start failed, see claude-usage/logs/guard.log")
-        return
+        sys.exit(f"session start failed (exit {result.returncode}), see claude-usage/logs/guard.log")
     log("hi_sent", account=name)
+    return "Session started"
 
 
 def is_ours(command: object) -> bool:
@@ -706,12 +717,12 @@ def uninstall() -> None:
 
 COMMANDS = {"check": check, "refresh": lambda: check(force=True), "schedule": schedule,
             "install": install, "uninstall": uninstall}
-USAGE = "usage: usage_guard.py start <account>|check|refresh|schedule|install|uninstall"
+USAGE = "usage: usage_guard.py start <account> [--now]|check|refresh|schedule|install|uninstall"
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "start":
-        start(sys.argv[2])
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "start" and sys.argv[3:] in ([], ["--now"]):
+        start(sys.argv[2], manual=len(sys.argv) == 4)
     elif len(sys.argv) == 2 and sys.argv[1] in COMMANDS:
         COMMANDS[sys.argv[1]]()
     else:

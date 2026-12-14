@@ -3,6 +3,7 @@
 
 Usage: context_hook.py <account>   (hook JSON on stdin). Never blocks a prompt: failures are logged and ignored.
 """
+import datetime as dt
 import json
 import re
 import sys
@@ -14,6 +15,7 @@ from usage_guard import (CONFIG_FILE, DEFAULT_CLEAR_HINT_TOKENS, DEFAULT_CONTEXT
 TAIL_BYTES = 256 * 1024
 BAND_TOKENS = 40000
 KEEP_SESSIONS = 50
+LAST_TIP_KEY = "last"
 GIT_COMMIT = re.compile(r"\bgit (commit|push)\b")
 
 
@@ -91,15 +93,17 @@ def run(account_name: str, payload: dict) -> None:
     seen_path = state_file(account, "context.json")
     seen = read_json(seen_path)
 
-    def remember(key: str, value) -> None:
+    def remember(key: str, value, kind: str) -> None:
         seen.pop(key, None)
         seen[key] = value
-        write_json(seen_path, dict(list(seen.items())[-KEEP_SESSIONS:]))
+        last = {"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "tokens": tokens, "kind": kind}
+        seen.pop(LAST_TIP_KEY, None)
+        write_json(seen_path, {**dict(list(seen.items())[-KEEP_SESSIONS:]), LAST_TIP_KEY: last})
 
     commit_key = f"{session}:commit"
     commit = last_turn_commit(entries, payload.get("prompt") or "") if tokens >= clear_tokens else None
     if commit and seen.get(commit_key) != commit:
-        remember(commit_key, commit)
+        remember(commit_key, commit, "clear")
         log("clear_hinted", account=account_name, session=session, tokens=tokens, tool_use=commit)
         print(json.dumps({"systemMessage": f"Sip: work committed and context at {tokens // 1000}k. "
                                            "/clear now starts the next task cheap."}))
@@ -109,7 +113,7 @@ def run(account_name: str, payload: dict) -> None:
     band = (tokens - warn_tokens) // BAND_TOKENS
     if seen.get(session, -1) >= band:
         return
-    remember(session, band)
+    remember(session, band, "compact")
     log("context_warned", account=account_name, session=session, tokens=tokens)
     print(json.dumps({"systemMessage": f"Sip: context {tokens // 1000}k. Every request re-reads it. "
                                        "/clear if the task is done, else /compact."}))
