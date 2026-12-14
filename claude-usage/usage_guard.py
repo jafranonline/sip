@@ -33,8 +33,10 @@ CONFIG_FILE = MODULE_DIR / "config.json"
 EXAMPLE_CONFIG = MODULE_DIR / "config.example.json"
 HOOK_SCRIPT = MODULE_DIR / "hook.sh"
 CONTEXT_HOOK_SCRIPT = MODULE_DIR / "context_hook.py"
+SUBAGENT_GUARD_SCRIPT = MODULE_DIR / "subagent_guard.py"
 STATUSLINE_SCRIPT = MODULE_DIR / "statusline.py"
-OWN_SCRIPT_SUFFIXES = ("claude-usage/hook.sh", "claude-usage/context_hook.py", "claude-usage/statusline.py")
+OWN_SCRIPT_SUFFIXES = ("claude-usage/hook.sh", "claude-usage/context_hook.py", "claude-usage/subagent_guard.py",
+                       "claude-usage/statusline.py")
 APP_BINARY = ROOT_DIR / "build" / "Sip.app" / "Contents" / "MacOS" / "Sip"
 AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
 LABEL_PREFIX = "dev.sip"
@@ -54,6 +56,9 @@ ACCOUNT_DEFAULTS = {
 }
 DEFAULT_CHECK_INTERVAL = 5
 DEFAULT_CONTEXT_WARN_TOKENS = 120000
+DEFAULT_CLEAR_HINT_TOKENS = 80000
+DEFAULT_SUBAGENT_ROUTE = {"general-purpose": "sonnet", "claude": "sonnet"}
+MIN_AUTO_COMPACT_WINDOW = 150000
 ACCOUNT_NAME = re.compile(r"[a-z0-9-]+")
 START_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
@@ -145,8 +150,29 @@ def validate_account(index: int, entry: object) -> dict:
     for key in ("alert_percent", "alert_min_remaining_minutes"):
         if not isinstance(account[key], (int, float)) or isinstance(account[key], bool) or account[key] < 0:
             sys.exit(f"{where} ({name}): {key} must be a non-negative number")
+    window = account.get("auto_compact_window")
+    if window is not None and (not isinstance(window, int) or isinstance(window, bool)
+                               or window < MIN_AUTO_COMPACT_WINDOW):
+        sys.exit(f"{where} ({name}): auto_compact_window must be an integer >= {MIN_AUTO_COMPACT_WINDOW} or absent")
     account["claude_config_dir"] = str(Path(account["claude_config_dir"]).expanduser())
     return account
+
+
+def validate_token_assist(raw: object) -> dict:
+    if not isinstance(raw, dict):
+        sys.exit("config.json: token_assist must be an object")
+    assist = {"context_warn_tokens": DEFAULT_CONTEXT_WARN_TOKENS, "clear_hint_tokens": DEFAULT_CLEAR_HINT_TOKENS,
+              "subagent_guard": True, "subagent_route": DEFAULT_SUBAGENT_ROUTE, **raw}
+    for key in ("context_warn_tokens", "clear_hint_tokens"):
+        if not isinstance(assist[key], int) or isinstance(assist[key], bool) or assist[key] < 1:
+            sys.exit(f"config.json: token_assist.{key} must be a positive integer")
+    if not isinstance(assist["subagent_guard"], bool):
+        sys.exit("config.json: token_assist.subagent_guard must be true or false")
+    route = assist["subagent_route"]
+    if not isinstance(route, dict) or not all(isinstance(k, str) and isinstance(v, str) and k and v
+                                              for k, v in route.items()):
+        sys.exit("config.json: token_assist.subagent_route must map agent type names to model names")
+    return assist
 
 
 def load_config() -> dict:
@@ -167,11 +193,8 @@ def load_config() -> dict:
     interval = raw.get("check_interval_minutes", DEFAULT_CHECK_INTERVAL)
     if not isinstance(interval, int) or isinstance(interval, bool) or interval < 1:
         sys.exit("config.json: check_interval_minutes must be a positive integer")
-    warn = (raw.get("token_assist") or {}).get("context_warn_tokens", DEFAULT_CONTEXT_WARN_TOKENS)
-    if not isinstance(warn, int) or isinstance(warn, bool) or warn < 1:
-        sys.exit("config.json: token_assist.context_warn_tokens must be a positive integer")
     return {"accounts": accounts, "check_interval_minutes": interval,
-            "token_assist": {"context_warn_tokens": warn}}
+            "token_assist": validate_token_assist(raw.get("token_assist") or {})}
 
 
 def find_account(config: dict, name: str) -> dict:
@@ -509,7 +532,23 @@ def hook_group(command: str, matcher: Optional[str] = None) -> dict:
     return group
 
 
-def apply_settings(account: dict, enabled: bool) -> None:
+def apply_auto_compact_window(account: dict, settings: dict, enabled: bool) -> None:
+    """Write autoCompactWindow when configured; remove it only while the value is still the one Sip wrote."""
+    ours_path = state_file(account, "auto_compact.json")
+    wrote = read_json(ours_path).get("value")
+    window = account.get("auto_compact_window") if enabled else None
+    if window is not None:
+        settings["autoCompactWindow"] = window
+        write_json(ours_path, {"value": window})
+        log("auto_compact_window_set", account=account["name"], value=window)
+    elif wrote is not None:
+        if settings.get("autoCompactWindow") == wrote:
+            del settings["autoCompactWindow"]
+            log("auto_compact_window_removed", account=account["name"], value=wrote)
+        ours_path.unlink()
+
+
+def apply_settings(account: dict, enabled: bool, assist: dict) -> None:
     """Add or remove this repo's hooks and statusline in the account's settings.json, leaving everything else alone."""
     path = Path(account["claude_config_dir"]) / "settings.json"
     if not enabled and not path.exists():
@@ -527,10 +566,15 @@ def apply_settings(account: dict, enabled: bool) -> None:
         context_command = f"/usr/bin/python3 {shlex.quote(str(CONTEXT_HOOK_SCRIPT))} {account['name']}"
         hooks.setdefault("UserPromptSubmit", []).extend([hook_group(pause_command), hook_group(context_command)])
         hooks.setdefault("PreToolUse", []).append(hook_group(pause_command, "*"))
+        if assist["subagent_guard"]:
+            guard_command = f"/usr/bin/python3 {shlex.quote(str(SUBAGENT_GUARD_SCRIPT))} {account['name']}"
+            hooks["PreToolUse"].append(hook_group(guard_command, "Agent"))
     if hooks:
         settings["hooks"] = hooks
     else:
         settings.pop("hooks", None)
+
+    apply_auto_compact_window(account, settings, enabled)
 
     statusline = settings.get("statusLine")
     if enabled and statusline is None:
@@ -622,7 +666,7 @@ def install() -> None:
     unload_agents(LEGACY_LABEL_PREFIX)
     unload_agents(LABEL_PREFIX)
     for account in config["accounts"]:
-        apply_settings(account, True)
+        apply_settings(account, True, config["token_assist"])
     load_agents(agents)
     log("installed", agents=sorted(agents), accounts=[a["name"] for a in config["accounts"]])
     print(f"loaded: {', '.join(sorted(agents))}")
@@ -638,7 +682,7 @@ def uninstall() -> None:
     for account in config["accounts"]:
         if state_file(account, "pause.json").exists():
             resume(account, "Sip uninstalled")
-        apply_settings(account, False)
+        apply_settings(account, False, config["token_assist"])
     log("uninstalled", accounts=[a["name"] for a in config["accounts"]])
     print("Sip agents, hooks and statusline removed")
 
