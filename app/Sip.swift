@@ -75,6 +75,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static let wakeFetchDelay: TimeInterval = 5
     static let feedbackLifetime: TimeInterval = 60
     static let watchDebounce: TimeInterval = 0.3
+    static let defaultGatewayPort = 17600
 
     /// Sip.app lives in <root>/build, modules sit beside it, so the app works wherever the repo is cloned.
     private let moduleDir = Bundle.main.bundleURL
@@ -85,6 +86,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let iso = ISO8601DateFormatter()
     private var accounts: [Account] = []
     private var loadError: String?
+    private var gatewayPort: Int?
     private var feedback: String?
     private var feedbackTimer: Timer?
     private var menuShape = ""
@@ -119,6 +121,10 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         moduleDir.appendingPathComponent(name)
     }
 
+    private var gatewayTokenFile: URL {
+        moduleDir.deletingLastPathComponent().appendingPathComponent("gateway/state/token")
+    }
+
     private func stateFile(_ account: String, _ name: String) -> URL {
         moduleDir.appendingPathComponent("state/\(account)/\(name)")
     }
@@ -135,7 +141,10 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func reload() {
         loadError = nil
         do {
-            let entries = try readConfig()["accounts"] as? [[String: Any]] ?? []
+            let config = try readConfig()
+            let gateway = config["gateway"] as? [String: Any]
+            gatewayPort = gateway?["enabled"] as? Bool == true ? gateway?["port"] as? Int ?? Self.defaultGatewayPort : nil
+            let entries = config["accounts"] as? [[String: Any]] ?? []
             if entries.isEmpty { loadError = "config.json has no accounts, run usage_guard.py check to migrate it" }
             accounts = entries.compactMap { entry in
                 guard let name = entry["name"] as? String else { return nil }
@@ -161,6 +170,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } catch {
             accounts = []
+            gatewayPort = nil
             loadError = "Cannot read config.json: \(error.localizedDescription)"
         }
         watchStateDirectories()
@@ -245,7 +255,8 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
              "\(account.creditsAllowed)", "\(account.pause != nil)", "\(failureText(account) != nil)"]
                 .joined(separator: "|")
         }
-        return (perAccount + ["\(running)", "\(loadError != nil)", "\(feedback != nil)"]).joined(separator: ";")
+        return (perAccount + ["\(running)", "\(loadError != nil)", "\(feedback != nil)",
+                               "\(gatewayPort.map(String.init) ?? "off")"]).joined(separator: ";")
     }
 
     private func syncMenu() {
@@ -301,6 +312,11 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         more.submenu = NSMenu()
         more.submenu?.addItem(menuItem("Edit config", #selector(openConfig)))
         more.submenu?.addItem(menuItem("Open log", #selector(openLog)))
+        more.submenu?.addItem(.separator())
+        let gatewayStatus = menuItem(gatewayPort.map { "Gateway on 127.0.0.1:\($0)" } ?? "Gateway off")
+        gatewayStatus.isEnabled = false
+        more.submenu?.addItem(gatewayStatus)
+        more.submenu?.addItem(menuItem("Copy gateway token", #selector(copyGatewayToken)))
         menu.addItem(more)
         menu.addItem(.separator())
         menu.addItem(menuItem("Quit Sip", #selector(NSApplication.terminate(_:)), key: "q"))
@@ -504,6 +520,17 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openLog() {
         NSWorkspace.shared.open(file("logs/guard.log"))
+    }
+
+    @objc private func copyGatewayToken() {
+        guard let token = try? String(contentsOf: gatewayTokenFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else {
+            setFeedback("No gateway token yet, run gateway.py token")
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(token, forType: .string)
+        setFeedback("Gateway token copied")
     }
 
     @objc private func openConfig() {

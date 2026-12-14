@@ -35,6 +35,7 @@ EXAMPLE_CONFIG = MODULE_DIR / "config.example.json"
 HOOK_SCRIPT = MODULE_DIR / "hook.sh"
 CONTEXT_HOOK_SCRIPT = MODULE_DIR / "context_hook.py"
 STATUSLINE_SCRIPT = MODULE_DIR / "statusline.py"
+GATEWAY_SCRIPT = ROOT_DIR / "gateway" / "gateway.py"
 OWN_SCRIPT_SUFFIXES = ("claude-usage/hook.sh", "claude-usage/context_hook.py", "claude-usage/subagent_guard.py",
                        "claude-usage/statusline.py")
 APP_BINARY = ROOT_DIR / "build" / "Sip.app" / "Contents" / "MacOS" / "Sip"
@@ -686,6 +687,10 @@ def install() -> None:
     check_label = f"{LABEL_PREFIX}.check"
     agents = {check_label: agent_plist(check_label, script + ["check"], {"StartInterval": 60, "RunAtLoad": True})}
     agents.update(start_agents(config))
+    if (read_json(CONFIG_FILE).get("gateway") or {}).get("enabled") is True:
+        gateway_label = f"{LABEL_PREFIX}.gateway"
+        agents[gateway_label] = agent_plist(gateway_label, ["/usr/bin/python3", str(GATEWAY_SCRIPT), "serve"],
+                                            {"KeepAlive": True, "RunAtLoad": True})
     if APP_BINARY.exists():
         agents[f"{LABEL_PREFIX}.app"] = {"Label": f"{LABEL_PREFIX}.app",
                                          "ProgramArguments": [str(APP_BINARY)], "RunAtLoad": True}

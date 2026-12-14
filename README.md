@@ -9,6 +9,7 @@ A small macOS menu bar app for developers using Claude Code on a Claude subscrip
 - **High-usage alert**: a macOS notification once per window when the session passes `alert_percent` with enough time left.
 - **Credit guard**: with "Allow usage credits" off, as soon as the 5-hour, weekly or a model-specific limit is reached, or credits start being spent, every Claude Code process on that account is frozen and new prompts are refused. Everything resumes on its own at the reset.
 - **Token assist**: a Claude Code statusline (`ctx 84k/200k 42% · 5h 21% 2h49 · wk 71%`) and a one-line `/compact` suggestion once a session's context passes `context_warn_tokens`. No AI calls, nothing sent anywhere.
+- **Gateway** (optional): a localhost REST + SSE server so your own web apps, browser extensions, desktop apps and scripts can send a prompt and get Claude Code's answer back, on your subscription. See [Gateway](#gateway).
 
 ## Requirements
 
@@ -59,6 +60,45 @@ After editing `config.json` later: changes to limits, alerts and `credits_allowe
 | `auto_compact_window` | Per account, optional, integer 150000 or more. Install writes it as `autoCompactWindow` in that account's `settings.json`; uninstall removes it only if you haven't changed it. |
 
 An old single-account config is converted automatically the first time Sip reads it.
+
+## Gateway
+
+Turn it on with the `gateway` block in `config.json` (`"enabled": true`), then run `./install.sh` again. It runs as the `dev.sip.gateway` agent on `127.0.0.1:17600`. Every request starts the official `claude` CLI headless (`claude -p`) on the chosen account, so it uses your Claude Code login exactly as the terminal does.
+
+| Key | Meaning |
+|---|---|
+| `port` | Local port, default 17600. Bound to 127.0.0.1 only. |
+| `allowed_origins` | Exact `Origin` values allowed to call it, e.g. `http://localhost:5173` or `chrome-extension://<id>`. Requests without an `Origin` (curl, desktop apps) only need the token. |
+| `allowed_roots` | Folders a request may use as `cwd` when it asks for tools. |
+| `max_concurrent` | Runs at once per account; more get `429`. |
+| `timeout_seconds` | A run is killed after this, `504`. |
+
+Every `/v1` call needs `Authorization: Bearer <token>`. Get the token from the menu (More, Copy gateway token) or `gateway/gateway.py token`.
+
+```sh
+curl -s http://127.0.0.1:17600/v1/messages \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"prompt": "Summarise this in one line: ...", "model": "haiku"}'
+```
+
+`POST /v1/messages` body:
+
+| Field | Default | |
+|---|---|---|
+| `prompt` | required | Sent on stdin. |
+| `account` | first account | Account `name` from config. |
+| `model` | account default | `haiku`, `sonnet`, `opus`, `fable` or a full model name. |
+| `system` | Claude Code's prompt | Replaces the system prompt. |
+| `session_id` | new session | Continue a conversation. Use the same `cwd` as before. |
+| `tools` | `[]` (none) | Built-in tool names to allow, e.g. `["Read", "Grep"]`. Needs `cwd`. Anything else that would ask for permission is denied. |
+| `cwd` | empty scratch folder | Must be inside `allowed_roots`. |
+| `stream` | `false` | `true` returns server-sent events: `start`, `delta` (text), `tool`, `done`, or `error`. |
+
+The reply (or the `done` event) is `{"text", "session_id", "is_error", "duration_ms", "usage"}`. `GET /v1/usage` returns each account's usage and pause state, `GET /health` needs no token.
+
+Runs use `--safe-mode`: your CLAUDE.md, hooks, plugins and MCP servers are not loaded, so your tools get a clean model and a small baseline (about 3k tokens). A paused account gets `503` until its reset. Requests are logged to `gateway/logs/gateway.log` without the prompt.
+
+Keep it personal. Anthropic's terms allow scripting Claude Code on your own machine, but not using a Pro or Max login in other products or sharing it. The gateway never reads or exposes your OAuth token. Do not forward the port to a network, put it behind a tunnel, or let other people use it; that can get the account banned.
 
 ## Things to know
 
