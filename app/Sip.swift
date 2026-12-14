@@ -556,7 +556,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         while true {
             let alert = NSAlert()
             alert.messageText = "Add start time"
-            alert.informativeText = problem ?? "24-hour time, HH:MM. Sip starts a session for \(name) then if none is running."
+            alert.informativeText = problem ?? "For example 6am, 6:30 pm, 18:45 or noon. Sip starts a session for \(name) then if none is running."
             alert.accessoryView = field
             alert.addButton(withTitle: "Add")
             alert.addButton(withTitle: "Cancel")
@@ -565,15 +565,45 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertFirstButtonReturn else { return nil }
             if let time = Self.normalizedTime(field.stringValue) { return time }
-            problem = "\"\(field.stringValue)\" is not a valid time. Use HH:MM, for example 06:00."
+            problem = "\"\(field.stringValue)\" is not a time Sip understands. Try 6am, 6:30 pm or 18:45."
         }
     }
 
+    /// Accepts the ways people write a time: 6, 06:00, 6.30, 0630, 6am, 6:30 pm, 18:45, noon, midnight.
     static func normalizedTime(_ text: String) -> String? {
-        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[1].count == 2,
-              let hour = Int(parts[0]), (0..<24).contains(hour),
-              let minute = Int(parts[1]), (0..<60).contains(minute) else { return nil }
+        var value = text.lowercased().replacingOccurrences(of: ".", with: ":")
+            .components(separatedBy: .whitespaces).joined()
+        switch value {
+        case "noon": return "12:00"
+        case "midnight": return "00:00"
+        default: break
+        }
+        var meridiem: String?
+        for (suffix, mark) in [("am", "am"), ("a:m:", "am"), ("a", "am"), ("pm", "pm"), ("p:m:", "pm"), ("p", "pm")]
+        where value.hasSuffix(suffix) {
+            meridiem = mark
+            value.removeLast(suffix.count)
+            break
+        }
+        let hourText: Substring, minuteText: Substring
+        if let colon = value.firstIndex(of: ":") {
+            hourText = value[..<colon]
+            minuteText = value[value.index(after: colon)...]
+            guard minuteText.count == 2 else { return nil }
+        } else if value.count >= 3 {
+            hourText = value.dropLast(2)
+            minuteText = value.suffix(2)
+        } else {
+            hourText = Substring(value)
+            minuteText = "00"
+        }
+        guard (1...2).contains(hourText.count), hourText.allSatisfy(\.isNumber), minuteText.allSatisfy(\.isNumber),
+              var hour = Int(hourText), let minute = Int(minuteText), (0..<60).contains(minute) else { return nil }
+        if let meridiem {
+            guard (1...12).contains(hour) else { return nil }
+            hour = hour % 12 + (meridiem == "pm" ? 12 : 0)
+        }
+        guard (0..<24).contains(hour) else { return nil }
         return String(format: "%02d:%02d", hour, minute)
     }
 
