@@ -2,7 +2,7 @@
 """Sip claude-usage module: watch Claude plan usage per account, start sessions on schedule,
 and keep Claude Code off usage credits.
 
-usage_guard.py start <account> [--now]  send "Hi" if the account's 5-hour session is empty;
+usage_guard.py start <account> [--now]  send "hi" if the account's 5-hour session is empty;
                                         skipped while schedule_paused unless --now (menu "Start session now")
 usage_guard.py check            scheduled every minute; per account fetches usage when due, alerts, pauses, resumes
 usage_guard.py refresh          fetch usage now for every account (menu "Refresh now")
@@ -480,7 +480,7 @@ def claude_binary() -> str:
 
 
 def start(name: str, manual: bool = False) -> None:
-    """Send "Hi" when no session window is running; prints a one-line result for the menu app."""
+    """Send "hi" when no session window is running; prints a one-line result for the menu app."""
     account = find_account(load_config(), name)
     if account["schedule_paused"] and not manual:
         log("start_skipped", account=name, reason="schedule_paused")
@@ -514,7 +514,8 @@ def send_hi(account: dict) -> str:
     else:
         env["CLAUDE_CONFIG_DIR"] = account["claude_config_dir"]
     try:
-        result = subprocess.run([claude_binary(), "-p", "Hi", "--model", "haiku"],
+        result = subprocess.run([claude_binary(), "-p", "hi", "--model", "haiku", "--safe-mode", "--tools", "",
+                                 "--system-prompt", "Reply with one word.", "--no-session-persistence"],
                                 cwd=MODULE_DIR, env=env, capture_output=True, text=True, timeout=180)
     except (OSError, subprocess.TimeoutExpired) as exc:
         log("hi_failed", account=name, error=repr(exc))
