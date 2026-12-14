@@ -9,9 +9,8 @@ Shareable macOS menu bar app plus modules for Claude Code developers. No user-sp
   - `hook.sh <account>` - UserPromptSubmit/PreToolUse gate, exits 2 while `state/<account>/pause.json` exists.
   - `statusline.py` - Claude Code statusLine: context tokens, 5-hour and weekly usage.
   - `context_hook.py <account>` - UserPromptSubmit nudges, never blocks: `/clear` hint after a `git commit|push` in the last turn once context >= `clear_hint_tokens` (once per commit), else `/compact` past `context_warn_tokens` (once per 40k band).
-  - `subagent_guard.py <account>` - PreToolUse `Agent` hook: adds `model` from `token_assist.subagent_route` when the subagent names none. Registered unless `subagent_guard` is false.
-  - `config.example.json` -> `config.json` (gitignored): `accounts` list (optional `auto_compact_window` per account), `check_interval_minutes`, `token_assist`.
-  - Runtime (gitignored): `state/<account>/{usage,pause,state,context,auto_compact}.json`, `logs/guard.log` (every line carries `account=`).
+  - `config.example.json` -> `config.json` (gitignored): `accounts` list (optional `auto_compact_window` per account), `check_interval_minutes`, `token_assist` (`subagent_model` becomes `env.CLAUDE_CODE_SUBAGENT_MODEL` at install).
+  - Runtime (gitignored): `state/<account>/{usage,pause,state,context,auto_compact,subagent_model}.json`, `logs/guard.log` (every line carries `account=`).
 - `README.md` - install guide. `.private/plans/` - local plans (not published).
 
 LaunchAgents: `dev.sip.{app,check}` and `dev.sip.start.<account>`; install also removes any `dev.velocity.*`. Process match: `CLAUDE_CONFIG_DIR` in process env equals the account's `claude_config_dir` (absent = `~/.claude`).

@@ -54,8 +54,7 @@ After editing `config.json` later: changes to limits, alerts and `credits_allowe
 | `check_interval_minutes` | Normal usage check interval. Drops to 1 minute at 90%+ and while paused. |
 | `context_warn_tokens` | Context size where the statusline turns yellow and the `/compact` hint appears. |
 | `clear_hint_tokens` | Context size from which a `/clear` hint follows a `git commit` or `git push` (default 80000). |
-| `subagent_guard` | `true` (default): subagents that name no model are routed per `subagent_route`. |
-| `subagent_route` | Agent type to model, default `{"general-purpose": "sonnet", "claude": "sonnet"}`. An explicit model or an unlisted type (architect, Explore, plugin agents) is never changed. |
+| `subagent_model` | `sonnet` (default), `haiku`, `opus`, `fable` or `null`. Install sets `env.CLAUDE_CODE_SUBAGENT_MODEL` in each account's `settings.json`; uninstall removes it only if you haven't changed it. `model` in an agent's frontmatter still wins; built-ins without one use this. |
 | `auto_compact_window` | Per account, optional, integer 150000 or more. Install writes it as `autoCompactWindow` in that account's `settings.json`; uninstall removes it only if you haven't changed it. |
 
 An old single-account config is converted automatically the first time Sip reads it.
@@ -65,4 +64,4 @@ An old single-account config is converted automatically the first time Sip reads
 - Usage comes from the endpoint behind Claude Code's `/usage` command, signed in with each account's own Claude Code login from the Keychain. It is undocumented and can change; failures show as "Last check failed" in the menu and in `claude-usage/logs/guard.log`.
 - A freeze is a real `SIGSTOP`: a paused terminal doesn't respond until the reset, and a reply that was streaming errors and needs a retry.
 - Session starts and checks need the Mac awake and you logged in.
-- Install edits each account's `settings.json` (backup kept as `settings.json.sip-backup`): the pause, context and subagent hooks are added, other hooks are left alone. The statusline is installed only if you don't already have one.
+- Install edits each account's `settings.json` (backup kept as `settings.json.sip-backup`): the pause and context hooks are added, other hooks are left alone. The statusline is installed only if you don't already have one.

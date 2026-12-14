@@ -13,7 +13,6 @@
   "token_assist": {
     "context_warn_tokens": 120000,
     "clear_hint_tokens": 80000,
-    "subagent_guard": true,
-    "subagent_route": { "general-purpose": "sonnet", "claude": "sonnet" }
+    "subagent_model": "sonnet"
   }
 }

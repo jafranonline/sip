@@ -33,7 +33,6 @@ CONFIG_FILE = MODULE_DIR / "config.json"
 EXAMPLE_CONFIG = MODULE_DIR / "config.example.json"
 HOOK_SCRIPT = MODULE_DIR / "hook.sh"
 CONTEXT_HOOK_SCRIPT = MODULE_DIR / "context_hook.py"
-SUBAGENT_GUARD_SCRIPT = MODULE_DIR / "subagent_guard.py"
 STATUSLINE_SCRIPT = MODULE_DIR / "statusline.py"
 OWN_SCRIPT_SUFFIXES = ("claude-usage/hook.sh", "claude-usage/context_hook.py", "claude-usage/subagent_guard.py",
                        "claude-usage/statusline.py")
@@ -57,8 +56,10 @@ ACCOUNT_DEFAULTS = {
 DEFAULT_CHECK_INTERVAL = 5
 DEFAULT_CONTEXT_WARN_TOKENS = 120000
 DEFAULT_CLEAR_HINT_TOKENS = 80000
-DEFAULT_SUBAGENT_ROUTE = {"general-purpose": "sonnet", "claude": "sonnet"}
+DEFAULT_SUBAGENT_MODEL = "sonnet"
+SUBAGENT_MODELS = ("sonnet", "haiku", "opus", "fable")
 MIN_AUTO_COMPACT_WINDOW = 150000
+SUBAGENT_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL"
 ACCOUNT_NAME = re.compile(r"[a-z0-9-]+")
 START_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
@@ -162,16 +163,12 @@ def validate_token_assist(raw: object) -> dict:
     if not isinstance(raw, dict):
         sys.exit("config.json: token_assist must be an object")
     assist = {"context_warn_tokens": DEFAULT_CONTEXT_WARN_TOKENS, "clear_hint_tokens": DEFAULT_CLEAR_HINT_TOKENS,
-              "subagent_guard": True, "subagent_route": DEFAULT_SUBAGENT_ROUTE, **raw}
+              "subagent_model": DEFAULT_SUBAGENT_MODEL, **raw}
     for key in ("context_warn_tokens", "clear_hint_tokens"):
         if not isinstance(assist[key], int) or isinstance(assist[key], bool) or assist[key] < 1:
             sys.exit(f"config.json: token_assist.{key} must be a positive integer")
-    if not isinstance(assist["subagent_guard"], bool):
-        sys.exit("config.json: token_assist.subagent_guard must be true or false")
-    route = assist["subagent_route"]
-    if not isinstance(route, dict) or not all(isinstance(k, str) and isinstance(v, str) and k and v
-                                              for k, v in route.items()):
-        sys.exit("config.json: token_assist.subagent_route must map agent type names to model names")
+    if assist["subagent_model"] is not None and assist["subagent_model"] not in SUBAGENT_MODELS:
+        sys.exit(f"config.json: token_assist.subagent_model must be one of {', '.join(SUBAGENT_MODELS)} or null")
     return assist
 
 
@@ -548,6 +545,28 @@ def apply_auto_compact_window(account: dict, settings: dict, enabled: bool) -> N
         ours_path.unlink()
 
 
+def apply_subagent_model(account: dict, settings: dict, model: Optional[str]) -> None:
+    """Set env.CLAUDE_CODE_SUBAGENT_MODEL when configured; remove it only while the value is still the one Sip wrote."""
+    ours_path = state_file(account, "subagent_model.json")
+    wrote = read_json(ours_path).get("value")
+    env = settings.get("env")
+    if env is not None and not isinstance(env, dict):
+        sys.exit(f"{account['name']}: settings.json env is not an object, not touching it")
+    if model is not None:
+        settings.setdefault("env", {})[SUBAGENT_MODEL_ENV] = model
+        write_json(ours_path, {"value": model})
+        log("subagent_model_set", account=account["name"], value=model)
+        return
+    if wrote is None:
+        return
+    if env is not None and env.get(SUBAGENT_MODEL_ENV) == wrote:
+        del env[SUBAGENT_MODEL_ENV]
+        if not env:
+            del settings["env"]
+        log("subagent_model_removed", account=account["name"], value=wrote)
+    ours_path.unlink()
+
+
 def apply_settings(account: dict, enabled: bool, assist: dict) -> None:
     """Add or remove this repo's hooks and statusline in the account's settings.json, leaving everything else alone."""
     path = Path(account["claude_config_dir"]) / "settings.json"
@@ -566,15 +585,13 @@ def apply_settings(account: dict, enabled: bool, assist: dict) -> None:
         context_command = f"/usr/bin/python3 {shlex.quote(str(CONTEXT_HOOK_SCRIPT))} {account['name']}"
         hooks.setdefault("UserPromptSubmit", []).extend([hook_group(pause_command), hook_group(context_command)])
         hooks.setdefault("PreToolUse", []).append(hook_group(pause_command, "*"))
-        if assist["subagent_guard"]:
-            guard_command = f"/usr/bin/python3 {shlex.quote(str(SUBAGENT_GUARD_SCRIPT))} {account['name']}"
-            hooks["PreToolUse"].append(hook_group(guard_command, "Agent"))
     if hooks:
         settings["hooks"] = hooks
     else:
         settings.pop("hooks", None)
 
     apply_auto_compact_window(account, settings, enabled)
+    apply_subagent_model(account, settings, assist["subagent_model"] if enabled else None)
 
     statusline = settings.get("statusLine")
     if enabled and statusline is None:
