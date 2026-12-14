@@ -97,7 +97,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static let watchDebounce: TimeInterval = 0.3
     static let infoRows: [(row: String, symbol: String, graphic: String?)] = [
         ("session", "gauge.with.dots.needle.50percent", "sessionBar"), ("weekly", "calendar", "weeklyBar"),
-        ("pace", "speedometer", "paceChart"), ("context", "text.bubble", nil), ("next", "clock", nil),
+        ("pace", "speedometer", "paceChart"),
     ]
 
     /// Sip.app lives in <root>/build, modules sit beside it, so the app works wherever the repo is cloned.
@@ -122,6 +122,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menu.delegate = self
+        menu.autoenablesItems = false
         item.menu = menu
         reload()
         appearanceObservation = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -257,7 +258,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = accounts.contains { $0.pause != nil || sessionPercent($0) >= Self.redFromPercent }
         let font = NSFont.menuBarFont(ofSize: 0)
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: alert ? NSColor.systemRed : NSColor.secondaryLabelColor,
+            .font: font, .foregroundColor: alert ? NSColor.systemRed : NSColor.labelColor,
         ]
         if accounts.count == 1, let account = accounts.first {
             button.image = RingGauge.image(fraction: sessionFraction(account), alert: alert)
@@ -300,7 +301,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
             titles["\(name).weekly"] = weeklyLine(account)
             titles["\(name).pace"] = paceLine(account)
             titles["\(name).context"] = contextLine(account)
-            titles["\(name).next"] = nextStartLine(account)
+            titles["\(name).schedule"] = "Schedule · \(nextStartLine(account))"
         }
         return titles
     }
@@ -322,7 +323,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let perAccount = accounts.map { account in
             [account.name, account.startTimes.joined(separator: ","), "\(account.schedulePaused)",
              "\(account.creditsAllowed)", "\(account.pause != nil)", "\(failureText(account) != nil)",
-             "\(paceTrace(account) != nil)"]
+             "\(paceTrace(account) != nil)", "\(account.contextTip != nil)"]
                 .joined(separator: "|")
         }
         return (perAccount + ["\(running)", "\(loadError != nil)", "\(feedback != nil)"]).joined(separator: ";")
@@ -355,9 +356,12 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
     }
 
+    /// Items without an action or submenu are information and stay disabled; the menu does not auto-enable.
     private func menuItem(_ title: String, _ action: Selector? = nil, key: String = "", id: String? = nil,
-                          symbol: String? = nil, represents object: Any? = nil) -> NSMenuItem {
+                          symbol: String? = nil, submenu: NSMenu? = nil, represents object: Any? = nil) -> NSMenuItem {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        entry.submenu = submenu
+        entry.isEnabled = action != nil || submenu != nil
         if action != nil && action != #selector(NSApplication.terminate(_:)) { entry.target = self }
         entry.identifier = id.map { NSUserInterfaceItemIdentifier(rawValue: $0) }
         entry.image = Self.symbol(symbol)
@@ -367,6 +371,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func graphicItem(_ id: String, _ graphic: MenuGraphic?) -> NSMenuItem? {
         let entry = NSMenuItem()
+        entry.isEnabled = false
         switch graphic {
         case .meter(let meter)?: entry.view = UsageBar(meter: meter)
         case .pace(let trace)?: entry.view = PaceChart(trace: trace)
@@ -379,13 +384,16 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func rebuildMenu() {
         let titles = liveTitles()
         let graphics = liveGraphics()
-        func live(_ id: String, symbol: String? = nil) -> NSMenuItem { menuItem(titles[id] ?? "", id: id, symbol: symbol) }
+        func live(_ id: String, symbol: String? = nil, submenu: NSMenu? = nil) -> NSMenuItem {
+            menuItem(titles[id] ?? "", id: id, symbol: symbol, submenu: submenu)
+        }
         menu.removeAllItems()
         if loadError != nil { menu.addItem(live("loadError")) }
         if feedback != nil { menu.addItem(live("feedback")) }
         for account in accounts {
             let name = account.name
             let header = NSMenuItem.sectionHeader(title: titles["\(name).header"] ?? name)
+            header.isEnabled = false
             header.identifier = NSUserInterfaceItemIdentifier("\(name).header")
             menu.addItem(header)
             if account.pause != nil { menu.addItem(live("\(name).paused")) }
@@ -396,39 +404,46 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     menu.addItem(entry)
                 }
             }
-            let schedule = menuItem("Schedule", symbol: "calendar.badge.clock")
-            schedule.submenu = scheduleMenu(account)
-            menu.addItem(schedule)
-            let credits = menuItem("Allow usage credits", #selector(toggleCredits(_:)), symbol: "creditcard",
-                                   represents: name)
-            credits.state = account.creditsAllowed ? .on : .off
-            menu.addItem(credits)
+            if account.contextTip != nil { menu.addItem(live("\(name).context", symbol: "text.bubble")) }
+            menu.addItem(live("\(name).schedule", symbol: "calendar.badge.clock", submenu: scheduleMenu(account)))
             menu.addItem(.separator())
         }
         let refresh = menuItem(running ? "Working…" : "Refresh now", #selector(refreshNow), key: "r",
                                symbol: "arrow.clockwise")
         refresh.isEnabled = !running
         menu.addItem(refresh)
-        let more = menuItem("More", symbol: "ellipsis.circle")
-        more.submenu = NSMenu()
-        more.submenu?.addItem(menuItem("Edit config", #selector(openConfig), symbol: "slider.horizontal.3"))
-        more.submenu?.addItem(menuItem("Open log", #selector(openLog), symbol: "doc.text"))
-        menu.addItem(more)
+        menu.addItem(menuItem("Settings", symbol: "gearshape", submenu: settingsMenu()))
         menu.addItem(.separator())
         menu.addItem(menuItem("Quit Sip", #selector(NSApplication.terminate(_:)), key: "q", symbol: "power"))
     }
 
+    private func settingsMenu() -> NSMenu {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        for account in accounts {
+            let title = accounts.count == 1 ? "Allow usage credits" : "Allow usage credits for \(account.name)"
+            let credits = menuItem(title, #selector(toggleCredits(_:)), symbol: "creditcard", represents: account.name)
+            credits.state = account.creditsAllowed ? .on : .off
+            submenu.addItem(credits)
+        }
+        submenu.addItem(.separator())
+        submenu.addItem(menuItem("Edit config", #selector(openConfig), symbol: "slider.horizontal.3"))
+        submenu.addItem(menuItem("Open log", #selector(openLog), symbol: "doc.text"))
+        return submenu
+    }
+
     private func scheduleMenu(_ account: Account) -> NSMenu {
         let submenu = NSMenu()
+        submenu.autoenablesItems = false
         if account.startTimes.isEmpty {
             submenu.addItem(menuItem("No start times"))
         }
         for time in account.startTimes {
-            let entry = menuItem(time)
-            entry.submenu = NSMenu()
-            entry.submenu?.addItem(menuItem("Remove", #selector(removeStartTime(_:)),
-                                            represents: StartTime(account: account.name, time: time)))
-            submenu.addItem(entry)
+            let remove = NSMenu()
+            remove.autoenablesItems = false
+            remove.addItem(menuItem("Remove", #selector(removeStartTime(_:)),
+                                    represents: StartTime(account: account.name, time: time)))
+            submenu.addItem(menuItem(time, submenu: remove))
         }
         submenu.addItem(.separator())
         submenu.addItem(menuItem("Add time…", #selector(addStartTime(_:)), represents: account.name))
@@ -745,15 +760,15 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func nextStartLine(_ account: Account) -> String {
-        if account.schedulePaused { return "Auto-start paused" }
+        if account.schedulePaused { return "paused" }
         let upcoming = account.startTimes.compactMap { time -> Date? in
             let parts = time.split(separator: ":").compactMap { Int($0) }
             guard parts.count == 2 else { return nil }
             return Calendar.current.nextDate(after: Date(), matching: DateComponents(hour: parts[0], minute: parts[1]),
                                              matchingPolicy: .nextTime)
         }
-        guard let next = upcoming.min() else { return "No start times" }
-        return "Next start \(clock(next, withDay: false)) (in \(duration(next.timeIntervalSinceNow)))"
+        guard let next = upcoming.min() else { return "no start times" }
+        return "next \(clock(next, withDay: false)) (in \(duration(next.timeIntervalSinceNow)))"
     }
 }
 
@@ -792,32 +807,37 @@ enum GraphicInsets {
 }
 
 /// Session share as a ring filling clockwise from 12 o'clock over a muted track.
-/// Colours are resolved when the image draws, so it follows the menu bar's light or dark appearance.
+/// A template image unless red, so the menu bar tints it like its other icons on any wallpaper or appearance.
 enum RingGauge {
     static let size: CGFloat = 14
     static let lineWidth: CGFloat = 1.75
 
     static func image(fraction: Double, alert: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            let center = NSPoint(x: rect.midX, y: rect.midY)
-            let radius = (min(rect.width, rect.height) - lineWidth) / 2 - 0.5
-            let track = NSBezierPath()
-            track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
-            track.lineWidth = lineWidth
-            (alert ? NSColor.systemRed.withAlphaComponent(0.3) : NSColor.tertiaryLabelColor).setStroke()
-            track.stroke()
-            guard fraction > 0 else { return true }
-            let arc = NSBezierPath()
-            arc.appendArc(withCenter: center, radius: radius, startAngle: 90,
-                          endAngle: 90 - 360 * min(fraction, 1), clockwise: true)
-            arc.lineWidth = lineWidth
-            arc.lineCapStyle = .round
-            (alert ? NSColor.systemRed : NSColor.labelColor.withAlphaComponent(0.8)).setStroke()
-            arc.stroke()
+            draw(in: rect, fraction: fraction, alert: alert)
             return true
         }
+        image.isTemplate = !alert
         image.accessibilityDescription = "Session \(Int((fraction * 100).rounded())) percent"
         return image
+    }
+
+    private static func draw(in rect: NSRect, fraction: Double, alert: Bool) {
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        let radius = (min(rect.width, rect.height) - lineWidth) / 2 - 0.5
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+        track.lineWidth = lineWidth
+        (alert ? NSColor.systemRed : NSColor.black).withAlphaComponent(0.3).setStroke()
+        track.stroke()
+        guard fraction > 0 else { return }
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: center, radius: radius, startAngle: 90,
+                      endAngle: 90 - 360 * min(fraction, 1), clockwise: true)
+        arc.lineWidth = lineWidth
+        arc.lineCapStyle = .round
+        (alert ? NSColor.systemRed : NSColor.black).setStroke()
+        arc.stroke()
     }
 
     /// Attachment bounds that centre the ring on the text's capital height.
