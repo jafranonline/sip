@@ -5,5 +5,3 @@ claude-usage/config.json
 claude-usage/logs/
 claude-usage/state/
 .private/
-gateway/state/
-gateway/logs/

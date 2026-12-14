@@ -14,13 +14,5 @@
     "context_warn_tokens": 120000,
     "clear_hint_tokens": 80000,
     "subagent_model": "sonnet"
-  },
-  "gateway": {
-    "enabled": false,
-    "port": 17600,
-    "allowed_origins": [],
-    "allowed_roots": [],
-    "max_concurrent": 2,
-    "timeout_seconds": 600
   }
 }

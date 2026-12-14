@@ -11,7 +11,6 @@ Shareable macOS menu bar app plus modules for Claude Code developers. No user-sp
   - `context_hook.py <account>` - UserPromptSubmit nudges, never blocks: `/clear` hint after a `git commit|push` in the last turn once context >= `clear_hint_tokens` (once per commit), else `/compact` past `context_warn_tokens` (once per 40k band).
   - `config.example.json` -> `config.json` (gitignored): `accounts` list (optional `auto_compact_window` per account), `check_interval_minutes`, `token_assist` (`subagent_model` becomes `env.CLAUDE_CODE_SUBAGENT_MODEL` at install).
   - Runtime (gitignored): `state/<account>/{usage,pause,state,context,auto_compact,subagent_model}.json`, `logs/guard.log` (every line carries `account=`).
-- `gateway/` - module 2, optional. `gateway.py serve|token`: localhost REST + SSE (`127.0.0.1:<gateway.port>`) that runs `claude -p --safe-mode` per request on a chosen account. Bearer token (`state/token`), origin allowlist, cwd under `allowed_roots`, per-account concurrency cap, timeout, refuses paused accounts. Imports `usage_guard` for config. `test_gateway.py` uses a fake `claude`. Agent `dev.sip.gateway` when `gateway.enabled`. Runtime (gitignored): `state/`, `logs/gateway.log`.
 - `README.md` - install guide. `.private/plans/` - local plans (not published).
 
 LaunchAgents: `dev.sip.{app,check}` and `dev.sip.start.<account>`; install also removes any `dev.velocity.*`. Process match: `CLAUDE_CONFIG_DIR` in process env equals the account's `claude_config_dir` (absent = `~/.claude`).
