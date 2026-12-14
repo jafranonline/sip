@@ -65,6 +65,7 @@ MIN_AUTO_COMPACT_WINDOW = 150000
 SUBAGENT_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL"
 ACCOUNT_NAME = re.compile(r"[a-z0-9-]+")
 START_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+MAX_SAMPLES = 120
 
 
 
@@ -387,6 +388,22 @@ def enforce(account: dict, body: dict, previous: dict, now: dt.datetime) -> None
     pause(account, reason, until)
 
 
+def record_sample(account: dict, session: dict, now: dt.datetime) -> None:
+    """Appends the session percent to samples.json for the app's pace chart; a new reset time starts a new series.
+    Past the cap every other older point is dropped, so the series still spans the whole window."""
+    resets_at = limit_view(session)["resets_at"]
+    if resets_at is None:
+        return
+    path = state_file(account, "samples.json")
+    series = read_json(path)
+    points = series.get("points", []) if series.get("resets_at") == resets_at else []
+    points.append([now.isoformat(timespec="seconds"), session.get("utilization") or 0])
+    if len(points) > MAX_SAMPLES:
+        points = points[:-1:2] + points[-1:]
+        log("samples_thinned", account=account["name"], kept=len(points))
+    write_json(path, {"resets_at": resets_at, "points": points})
+
+
 def is_due(previous: dict, now: dt.datetime, account: dict, interval_minutes: int) -> bool:
     fetched = parse_time(previous.get("fetched_at"))
     if fetched is None or previous.get("error"):
@@ -428,6 +445,7 @@ def check_account(account: dict, interval_minutes: int, force: bool) -> None:
     old_percent = (previous.get("session") or {}).get("utilization")
     if old_percent is None or int(old_percent) != int(percent or 0) or previous.get("error"):
         log("check", account=name, utilization=percent, resets_at=session.get("resets_at"))
+    record_sample(account, session, now)
 
     enforce(account, body, previous, now)
 

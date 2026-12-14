@@ -31,6 +31,24 @@ struct ContextState: Decodable {
     let last: ContextTip?
 }
 
+/// One `[iso, percent]` pair from samples.json.
+struct SamplePoint: Decodable {
+    let at: String
+    let percent: Double
+
+    init(from decoder: Decoder) throws {
+        var pair = try decoder.unkeyedContainer()
+        at = try pair.decode(String.self)
+        percent = try pair.decode(Double.self)
+    }
+}
+
+/// Session percent over the current 5-hour window, appended by usage_guard.py on every fetch.
+struct SampleSeries: Decodable {
+    let resets_at: String
+    let points: [SamplePoint]
+}
+
 /// One account from config.json with the state files usage_guard.py keeps for it.
 struct Account {
     let name: String
@@ -42,6 +60,8 @@ struct Account {
     var cacheError: String?
     var contextTip: ContextTip?
     var contextError: String?
+    var samples: [Sample] = []
+    var samplesError: String?
 }
 
 /// One start time of one account, carried by its "Remove" menu item.
@@ -76,6 +96,10 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static let feedbackLifetime: TimeInterval = 60
     static let watchDebounce: TimeInterval = 0.3
     static let defaultGatewayPort = 17600
+    static let infoRows: [(row: String, symbol: String, graphic: String?)] = [
+        ("session", "gauge.with.dots.needle.50percent", "sessionBar"), ("weekly", "calendar", "weeklyBar"),
+        ("pace", "speedometer", "paceChart"), ("context", "text.bubble", nil), ("next", "clock", nil),
+    ]
 
     /// Sip.app lives in <root>/build, modules sit beside it, so the app works wherever the repo is cloned.
     private let moduleDir = Bundle.main.bundleURL
@@ -96,11 +120,15 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
     private var watchers: [String: DispatchSourceFileSystemObject] = [:]
     private var reloadDebounce: DispatchWorkItem?
+    private var appearanceObservation: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menu.delegate = self
         item.menu = menu
         reload()
+        appearanceObservation = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.renderTitle() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.reload() }
         }
@@ -137,6 +165,15 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return object
     }
 
+    /// The series of the window that resets at `window`; one left from an earlier window is empty.
+    private func samples(from data: Data, window: String?) throws -> [Sample] {
+        let series = try JSONDecoder().decode(SampleSeries.self, from: data)
+        guard let current = date(window), date(series.resets_at) == current else { return [] }
+        let samples = series.points.compactMap { point in date(point.at).map { Sample(at: $0, percent: point.percent) } }
+        guard samples.count == series.points.count else { throw CocoaError(.coderReadCorrupt) }
+        return samples
+    }
+
     /// Re-reads config.json and every account's state files; a missing or malformed file is shown, not hidden.
     private func reload() {
         loadError = nil
@@ -164,6 +201,13 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         account.contextTip = try JSONDecoder().decode(ContextState.self, from: data).last
                     } catch {
                         account.contextError = "Cannot read context.json: \(error.localizedDescription)"
+                    }
+                }
+                if let data = try? Data(contentsOf: stateFile(name, "samples.json")) {
+                    do {
+                        account.samples = try samples(from: data, window: account.cache?.session?.resets_at)
+                    } catch {
+                        account.samplesError = "Cannot read samples.json: \(error.localizedDescription)"
                     }
                 }
                 return account
@@ -217,12 +261,35 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.watchDebounce, execute: work)
     }
 
+    /// A ring and muted text per account, like the battery percentage; all red near a limit or while paused.
     private func renderTitle() {
-        var attributes: [NSAttributedString.Key: Any] = [.font: NSFont.menuBarFont(ofSize: 0)]
-        if accounts.contains(where: { $0.pause != nil || sessionPercent($0) >= Self.redFromPercent }) {
-            attributes[.foregroundColor] = NSColor.systemRed
+        guard let button = item.button else { return }
+        let alert = accounts.contains { $0.pause != nil || sessionPercent($0) >= Self.redFromPercent }
+        let font = NSFont.menuBarFont(ofSize: 0)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: alert ? NSColor.systemRed : NSColor.secondaryLabelColor,
+        ]
+        if accounts.count == 1, let account = accounts.first {
+            button.image = RingGauge.image(fraction: sessionFraction(account), alert: alert)
+            button.imagePosition = .imageLeft
+            button.attributedTitle = NSAttributedString(string: title(for: account, compact: false),
+                                                        attributes: attributes)
+            return
         }
-        item.button?.attributedTitle = NSAttributedString(string: title, attributes: attributes)
+        button.image = nil
+        let title = NSMutableAttributedString(string: accounts.isEmpty ? "Sip ?" : "", attributes: attributes)
+        for (index, account) in accounts.enumerated() {
+            let gauge = NSTextAttachment()
+            gauge.image = RingGauge.image(fraction: sessionFraction(account), alert: alert)
+            gauge.bounds = RingGauge.bounds(alignedTo: font)
+            let ring = NSMutableAttributedString(attachment: gauge)
+            ring.addAttributes(attributes, range: NSRange(location: 0, length: ring.length))
+            title.append(NSAttributedString(string: (index > 0 ? "   " : "") + "\(account.name.prefix(1).uppercased()) ",
+                                            attributes: attributes))
+            title.append(ring)
+            title.append(NSAttributedString(string: " " + self.title(for: account, compact: true), attributes: attributes))
+        }
+        button.attributedTitle = title
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -248,11 +315,24 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return titles
     }
 
+    /// Bars and the pace chart, keyed like `liveTitles`; the chart is absent until the window has two samples.
+    private func liveGraphics() -> [String: MenuGraphic] {
+        var graphics: [String: MenuGraphic] = [:]
+        for account in accounts {
+            let name = account.name
+            graphics["\(name).sessionBar"] = .meter(sessionMeter(account))
+            graphics["\(name).weeklyBar"] = .meter(weeklyMeter(account))
+            graphics["\(name).paceChart"] = paceTrace(account).map(MenuGraphic.pace)
+        }
+        return graphics
+    }
+
     /// What decides which rows exist; while it is unchanged an open menu only gets new titles, so a submenu stays open.
     private func shape() -> String {
         let perAccount = accounts.map { account in
             [account.name, account.startTimes.joined(separator: ","), "\(account.schedulePaused)",
-             "\(account.creditsAllowed)", "\(account.pause != nil)", "\(failureText(account) != nil)"]
+             "\(account.creditsAllowed)", "\(account.pause != nil)", "\(failureText(account) != nil)",
+             "\(paceTrace(account) != nil)"]
                 .joined(separator: "|")
         }
         return (perAccount + ["\(running)", "\(loadError != nil)", "\(feedback != nil)",
@@ -267,25 +347,50 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let titles = liveTitles()
+        let graphics = liveGraphics()
         for entry in menu.items {
-            if let id = entry.identifier?.rawValue, let title = titles[id], entry.title != title {
+            guard let id = entry.identifier?.rawValue else { continue }
+            if let title = titles[id], entry.title != title {
                 entry.title = title
+            }
+            switch (entry.view, graphics[id]) {
+            case let (bar as UsageBar, .meter(meter)?): bar.meter = meter
+            case let (chart as PaceChart, .pace(trace)?): chart.trace = trace
+            default: break
             }
         }
     }
 
+    private static func symbol(_ name: String?) -> NSImage? {
+        name.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+    }
+
     private func menuItem(_ title: String, _ action: Selector? = nil, key: String = "", id: String? = nil,
-                          represents object: Any? = nil) -> NSMenuItem {
+                          symbol: String? = nil, represents object: Any? = nil) -> NSMenuItem {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
         if action != nil && action != #selector(NSApplication.terminate(_:)) { entry.target = self }
         entry.identifier = id.map { NSUserInterfaceItemIdentifier(rawValue: $0) }
+        entry.image = Self.symbol(symbol)
         entry.representedObject = object
+        return entry
+    }
+
+    private func graphicItem(_ id: String, _ graphic: MenuGraphic?) -> NSMenuItem? {
+        let entry = NSMenuItem()
+        switch graphic {
+        case .meter(let meter)?: entry.view = UsageBar(meter: meter)
+        case .pace(let trace)?: entry.view = PaceChart(trace: trace)
+        case nil: return nil
+        }
+        entry.identifier = NSUserInterfaceItemIdentifier(id)
         return entry
     }
 
     private func rebuildMenu() {
         let titles = liveTitles()
-        func live(_ id: String) -> NSMenuItem { menuItem(titles[id] ?? "", id: id) }
+        let graphics = liveGraphics()
+        func live(_ id: String, symbol: String? = nil) -> NSMenuItem { menuItem(titles[id] ?? "", id: id, symbol: symbol) }
         menu.removeAllItems()
         if loadError != nil { menu.addItem(live("loadError")) }
         if feedback != nil { menu.addItem(live("feedback")) }
@@ -296,30 +401,37 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(header)
             if account.pause != nil { menu.addItem(live("\(name).paused")) }
             if failureText(account) != nil { menu.addItem(live("\(name).error")) }
-            for row in ["session", "weekly", "pace", "context", "next"] { menu.addItem(live("\(name).\(row)")) }
-            let schedule = menuItem("Schedule")
+            for (row, symbol, graphic) in Self.infoRows {
+                menu.addItem(live("\(name).\(row)", symbol: symbol))
+                if let id = graphic.map({ "\(name).\($0)" }), let entry = graphicItem(id, graphics[id]) {
+                    menu.addItem(entry)
+                }
+            }
+            let schedule = menuItem("Schedule", symbol: "calendar.badge.clock")
             schedule.submenu = scheduleMenu(account)
             menu.addItem(schedule)
-            let credits = menuItem("Allow usage credits", #selector(toggleCredits(_:)), represents: name)
+            let credits = menuItem("Allow usage credits", #selector(toggleCredits(_:)), symbol: "creditcard",
+                                   represents: name)
             credits.state = account.creditsAllowed ? .on : .off
             menu.addItem(credits)
             menu.addItem(.separator())
         }
-        let refresh = menuItem(running ? "Working…" : "Refresh now", #selector(refreshNow), key: "r")
+        let refresh = menuItem(running ? "Working…" : "Refresh now", #selector(refreshNow), key: "r",
+                               symbol: "arrow.clockwise")
         refresh.isEnabled = !running
         menu.addItem(refresh)
-        let more = menuItem("More")
+        let more = menuItem("More", symbol: "ellipsis.circle")
         more.submenu = NSMenu()
-        more.submenu?.addItem(menuItem("Edit config", #selector(openConfig)))
-        more.submenu?.addItem(menuItem("Open log", #selector(openLog)))
+        more.submenu?.addItem(menuItem("Edit config", #selector(openConfig), symbol: "slider.horizontal.3"))
+        more.submenu?.addItem(menuItem("Open log", #selector(openLog), symbol: "doc.text"))
         more.submenu?.addItem(.separator())
         let gatewayStatus = menuItem(gatewayPort.map { "Gateway on 127.0.0.1:\($0)" } ?? "Gateway off")
         gatewayStatus.isEnabled = false
         more.submenu?.addItem(gatewayStatus)
-        more.submenu?.addItem(menuItem("Copy gateway token", #selector(copyGatewayToken)))
+        more.submenu?.addItem(menuItem("Copy gateway token", #selector(copyGatewayToken), symbol: "key"))
         menu.addItem(more)
         menu.addItem(.separator())
-        menu.addItem(menuItem("Quit Sip", #selector(NSApplication.terminate(_:)), key: "q"))
+        menu.addItem(menuItem("Quit Sip", #selector(NSApplication.terminate(_:)), key: "q", symbol: "power"))
     }
 
     private func scheduleMenu(_ account: Account) -> NSMenu {
@@ -336,10 +448,12 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         submenu.addItem(.separator())
         submenu.addItem(menuItem("Add time…", #selector(addStartTime(_:)), represents: account.name))
-        let paused = menuItem("Pause schedule", #selector(toggleSchedulePaused(_:)), represents: account.name)
+        let paused = menuItem("Pause schedule", #selector(toggleSchedulePaused(_:)), symbol: "pause.circle",
+                              represents: account.name)
         paused.state = account.schedulePaused ? .on : .off
         submenu.addItem(paused)
-        submenu.addItem(menuItem("Start session now", #selector(startSessionNow(_:)), represents: account.name))
+        submenu.addItem(menuItem("Start session now", #selector(startSessionNow(_:)), symbol: "play.circle",
+                                 represents: account.name))
         return submenu
     }
 
@@ -556,21 +670,19 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sessionReset(account) == nil ? 0 : Int(account.cache?.session?.utilization ?? 0)
     }
 
-    private var title: String {
-        guard !accounts.isEmpty else { return "Sip ?" }
-        let parts = accounts.map { title(for: $0, labelled: accounts.count > 1) }
-        return parts.joined(separator: "  ")
+    private func sessionFraction(_ account: Account) -> Double {
+        sessionReset(account) == nil ? 0 : (account.cache?.session?.utilization ?? 0) / 100
     }
 
-    private func title(for account: Account, labelled: Bool) -> String {
-        let label = labelled ? "\(account.name.prefix(1).uppercased()) " : ""
+    /// Menu bar text for one account; `compact` drops the paused countdown when several accounts share the bar.
+    private func title(for account: Account, compact: Bool) -> String {
         if let pause = account.pause, let until = date(pause.until) {
-            return label + (labelled ? "paused" : "paused · \(duration(until.timeIntervalSinceNow))")
+            return compact ? "paused" : "paused · \(duration(until.timeIntervalSinceNow))"
         }
-        guard account.cache?.session != nil else { return label + "?" }
+        guard account.cache?.session != nil else { return "?" }
         let stale = isStale(account) ? " ·?" : ""
-        guard let reset = sessionReset(account) else { return "\(label)idle\(stale)" }
-        return "\(label)\(sessionPercent(account))% · \(duration(reset.timeIntervalSinceNow))\(stale)"
+        guard let reset = sessionReset(account) else { return "idle\(stale)" }
+        return "\(sessionPercent(account))% · \(duration(reset.timeIntervalSinceNow))\(stale)"
     }
 
     private func duration(_ seconds: TimeInterval) -> String {
@@ -597,13 +709,45 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return "Weekly \(Int(weekly.utilization ?? 0))% · resets \(clock(reset, withDay: true))"
     }
 
+    /// Percent per hour over the current 5-hour window; nil until enough of it has passed to tell.
+    private func paceRate(_ account: Account, reset: Date) -> Double? {
+        let elapsed = Date().timeIntervalSince(reset.addingTimeInterval(-Self.sessionHours * 3600))
+        guard elapsed >= Self.minPaceElapsed else { return nil }
+        return (account.cache?.session?.utilization ?? 0) / (elapsed / 3600)
+    }
+
+    /// Session bar with a tick where the current pace lands at reset.
+    private func sessionMeter(_ account: Account) -> Meter {
+        let fraction = sessionFraction(account)
+        let marker = sessionReset(account).flatMap { reset in
+            paceRate(account, reset: reset).map { min(1, fraction + $0 * reset.timeIntervalSinceNow / 3600 / 100) }
+        }
+        return Meter(fraction: fraction, marker: marker, alert: sessionPercent(account) >= Self.redFromPercent)
+    }
+
+    private func weeklyMeter(_ account: Account) -> Meter {
+        let percent = account.cache?.weekly?.utilization ?? 0
+        return Meter(fraction: percent / 100, marker: nil, alert: Int(percent) >= Self.redFromPercent)
+    }
+
+    /// The window's samples with a dashed continuation at the window's average pace, until reset or 100%.
+    private func paceTrace(_ account: Account) -> PaceTrace? {
+        guard let reset = sessionReset(account), account.samples.count >= 2, let last = account.samples.last else { return nil }
+        let start = reset.addingTimeInterval(-Self.sessionHours * 3600)
+        let projection = paceRate(account, reset: reset).map { rate -> Sample in
+            let atReset = last.percent + rate * reset.timeIntervalSince(last.at) / 3600
+            guard atReset > 100, rate > 0 else { return Sample(at: reset, percent: atReset) }
+            return Sample(at: last.at.addingTimeInterval((100 - last.percent) / rate * 3600), percent: 100)
+        }
+        return PaceTrace(window: start...reset, samples: account.samples, projection: projection,
+                         alert: sessionPercent(account) >= Self.redFromPercent)
+    }
+
     /// Burn rate over the current 5-hour window and when it would hit 100% at that rate.
     private func paceLine(_ account: Account) -> String {
         guard let reset = sessionReset(account) else { return "Pace: no active window" }
-        let elapsed = Date().timeIntervalSince(reset.addingTimeInterval(-Self.sessionHours * 3600))
-        guard elapsed >= Self.minPaceElapsed else { return "Pace: too early to tell" }
+        guard let rate = paceRate(account, reset: reset) else { return "Pace: too early to tell" }
         let percent = account.cache?.session?.utilization ?? 0
-        let rate = percent / (elapsed / 3600)
         guard rate > 0 else { return "Pace 0%/h · lasts to reset" }
         let limitAt = Date().addingTimeInterval((100 - percent) / rate * 3600)
         let ending = limitAt < reset ? "limit at \(clock(limitAt, withDay: false))" : "lasts to reset"
@@ -613,7 +757,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func failureText(_ account: Account) -> String? {
         if let cacheError = account.cacheError { return cacheError }
         if let error = account.cache?.error { return "Last check failed: \(error)" }
-        return account.contextError
+        return account.contextError ?? account.samplesError
     }
 
     private func updatedText(_ account: Account) -> String {
@@ -637,6 +781,186 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard let next = upcoming.min() else { return "No start times" }
         return "Next start \(clock(next, withDay: false)) (in \(duration(next.timeIntervalSinceNow)))"
+    }
+}
+
+struct Sample {
+    let at: Date
+    let percent: Double
+}
+
+struct Meter: Equatable {
+    let fraction: Double
+    let marker: Double?
+    let alert: Bool
+}
+
+struct PaceTrace {
+    let window: ClosedRange<Date>
+    let samples: [Sample]
+    let projection: Sample?
+    let alert: Bool
+}
+
+enum MenuGraphic {
+    case meter(Meter)
+    case pace(PaceTrace)
+}
+
+/// Horizontal room shared by the menu graphics, so bars and chart start under the row titles.
+enum GraphicInsets {
+    static let leading: CGFloat = 42
+    static let trailing: CGFloat = 14
+    static let minimumWidth: CGFloat = 200
+
+    static func plotWidth(in bounds: NSRect) -> CGFloat {
+        bounds.width - leading - trailing
+    }
+}
+
+/// Session share as a ring filling clockwise from 12 o'clock over a muted track.
+/// Colours are resolved when the image draws, so it follows the menu bar's light or dark appearance.
+enum RingGauge {
+    static let size: CGFloat = 14
+    static let lineWidth: CGFloat = 1.75
+
+    static func image(fraction: Double, alert: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            let radius = (min(rect.width, rect.height) - lineWidth) / 2 - 0.5
+            let track = NSBezierPath()
+            track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+            track.lineWidth = lineWidth
+            (alert ? NSColor.systemRed.withAlphaComponent(0.3) : NSColor.tertiaryLabelColor).setStroke()
+            track.stroke()
+            guard fraction > 0 else { return true }
+            let arc = NSBezierPath()
+            arc.appendArc(withCenter: center, radius: radius, startAngle: 90,
+                          endAngle: 90 - 360 * min(fraction, 1), clockwise: true)
+            arc.lineWidth = lineWidth
+            arc.lineCapStyle = .round
+            (alert ? NSColor.systemRed : NSColor.labelColor.withAlphaComponent(0.8)).setStroke()
+            arc.stroke()
+            return true
+        }
+        image.accessibilityDescription = "Session \(Int((fraction * 100).rounded())) percent"
+        return image
+    }
+
+    /// Attachment bounds that centre the ring on the text's capital height.
+    static func bounds(alignedTo font: NSFont) -> NSRect {
+        NSRect(x: 0, y: ((font.capHeight - size) / 2).rounded(), width: size, height: size)
+    }
+}
+
+/// Thin rounded bar under a usage row; the optional tick marks where the current pace ends up at reset.
+final class UsageBar: NSView {
+    static let height: CGFloat = 10
+    static let barHeight: CGFloat = 4
+    static let tickHeight: CGFloat = 8
+
+    var meter: Meter {
+        didSet { if meter != oldValue { needsDisplay = true } }
+    }
+
+    init(meter: Meter) {
+        self.meter = meter
+        super.init(frame: NSRect(x: 0, y: 0, width: GraphicInsets.minimumWidth, height: Self.height))
+        autoresizingMask = .width
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSRect(x: GraphicInsets.leading, y: Self.height - 1 - Self.barHeight,
+                           width: GraphicInsets.plotWidth(in: bounds), height: Self.barHeight)
+        guard track.width > 0 else { return }
+        let radius = Self.barHeight / 2
+        NSColor.quaternaryLabelColor.setFill()
+        NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).fill()
+        if meter.fraction > 0 {
+            var fill = track
+            fill.size.width = max(track.height, track.width * min(meter.fraction, 1))
+            (meter.alert ? NSColor.systemRed : NSColor.controlAccentColor).setFill()
+            NSBezierPath(roundedRect: fill, xRadius: radius, yRadius: radius).fill()
+        }
+        if let marker = meter.marker {
+            let x = track.minX + track.width * max(0, min(marker, 1))
+            let tick = NSRect(x: x - 0.75, y: track.midY - Self.tickHeight / 2, width: 1.5, height: Self.tickHeight)
+            NSColor.labelColor.withAlphaComponent(0.55).setFill()
+            NSBezierPath(roundedRect: tick, xRadius: 0.75, yRadius: 0.75).fill()
+        }
+    }
+}
+
+/// Session percent across the 5-hour window, x from window start to reset and y from 0 to 100%,
+/// with the projection at the current pace dashed.
+final class PaceChart: NSView {
+    static let height: CGFloat = 36
+    static let plotHeight: CGFloat = 28
+
+    var trace: PaceTrace {
+        didSet { needsDisplay = true }
+    }
+
+    init(trace: PaceTrace) {
+        self.trace = trace
+        super.init(frame: NSRect(x: 0, y: 0, width: GraphicInsets.minimumWidth, height: Self.height))
+        autoresizingMask = .width
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let plot = NSRect(x: GraphicInsets.leading, y: Self.height - 2 - Self.plotHeight,
+                          width: GraphicInsets.plotWidth(in: bounds), height: Self.plotHeight)
+        let span = trace.window.upperBound.timeIntervalSince(trace.window.lowerBound)
+        guard plot.width > 0, span > 0 else { return }
+        func point(_ sample: Sample) -> NSPoint {
+            let x = sample.at.timeIntervalSince(trace.window.lowerBound) / span
+            return NSPoint(x: plot.minX + plot.width * max(0, min(x, 1)),
+                           y: plot.minY + plot.height * max(0, min(sample.percent / 100, 1)))
+        }
+
+        NSColor.separatorColor.setStroke()
+        let baseline = NSBezierPath()
+        baseline.move(to: NSPoint(x: plot.minX, y: plot.minY + 0.5))
+        baseline.line(to: NSPoint(x: plot.maxX, y: plot.minY + 0.5))
+        baseline.lineWidth = 1
+        baseline.stroke()
+        let ceiling = NSBezierPath()
+        ceiling.move(to: NSPoint(x: plot.minX, y: plot.maxY - 0.5))
+        ceiling.line(to: NSPoint(x: plot.maxX, y: plot.maxY - 0.5))
+        ceiling.lineWidth = 1
+        ceiling.setLineDash([1, 2], count: 2, phase: 0)
+        ceiling.stroke()
+
+        guard let last = trace.samples.last else { return }
+        let accent = trace.alert ? NSColor.systemRed : NSColor.controlAccentColor
+        if let projection = trace.projection {
+            let dashed = NSBezierPath()
+            dashed.move(to: point(last))
+            dashed.line(to: point(projection))
+            dashed.lineWidth = 1
+            dashed.setLineDash([2, 2], count: 2, phase: 0)
+            NSColor.secondaryLabelColor.setStroke()
+            dashed.stroke()
+        }
+        let line = NSBezierPath()
+        line.move(to: point(trace.samples[0]))
+        for sample in trace.samples.dropFirst() { line.line(to: point(sample)) }
+        line.lineWidth = 1.5
+        line.lineJoinStyle = .round
+        line.lineCapStyle = .round
+        accent.setStroke()
+        line.stroke()
+        let end = point(last)
+        accent.setFill()
+        NSBezierPath(ovalIn: NSRect(x: end.x - 2, y: end.y - 2, width: 4, height: 4)).fill()
     }
 }
 

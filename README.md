@@ -4,7 +4,7 @@ A small macOS menu bar app for developers using Claude Code on a Claude subscrip
 
 ## What it does
 
-- **Menu bar**: per account, session usage and time to reset. One account: `36% · 1h20`. Several: `P 36% · 1h20  O 5% · 2h10`. Turns red at 90% or when paused. The menu adds weekly usage, pace (`Pace 7%/h · limit at 18:10`), the last context tip, the next auto-start, a Schedule submenu (add or remove times, pause, start a session now) and a credits switch per account. It redraws as soon as new usage arrives and refreshes on wake.
+- **Menu bar**: per account, a small ring that fills with session usage, then muted text with usage and time to reset. One account: `36% · 1h20`. Several: `P 36% · 1h20  O 5% · 2h10`. Turns red at 90% or when paused. The menu adds weekly usage, pace (`Pace 7%/h · limit at 18:10`), the last context tip, the next auto-start, usage bars, a chart of session usage over the window, a Schedule submenu (add or remove times, pause, start a session now) and a credits switch per account. It redraws as soon as new usage arrives and refreshes on wake.
 - **Session start**: at each of an account's `start_times` it sends "Hi" to Claude Code (Haiku) if no session is running, so the 5-hour window starts when you want it to.
 - **High-usage alert**: a macOS notification once per window when the session passes `alert_percent` with enough time left.
 - **Credit guard**: with "Allow usage credits" off, as soon as the 5-hour, weekly or a model-specific limit is reached, or credits start being spent, every Claude Code process on that account is frozen and new prompts are refused. Everything resumes on its own at the reset.
