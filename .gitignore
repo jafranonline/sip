@@ -1,0 +1,9 @@
+build/
+__pycache__/
+*.tmp
+claude-usage/config.json
+claude-usage/logs/
+claude-usage/state.json
+claude-usage/usage.json
+claude-usage/pause.json
+.private/

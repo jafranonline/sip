@@ -1,0 +1,10 @@
+{
+  "claude_config_dir": "~/.claude",
+  "start_times": [],
+  "credits_allowed": false,
+  "check_interval_minutes": 5,
+  "alert_percent": 90,
+  "alert_min_remaining_minutes": 60,
+  "telegram_token_keychain_item": "",
+  "telegram_chat_keychain_item": ""
+}
