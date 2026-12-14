@@ -257,14 +257,21 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = item.button else { return }
         let alert = accounts.contains { $0.pause != nil || sessionPercent($0) >= Self.redFromPercent }
         let font = NSFont.menuBarFont(ofSize: 0)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: alert ? NSColor.systemRed : NSColor.labelColor,
-        ]
+        // Without an explicit colour the menu bar draws the text with the same vibrant tone as the clock and battery.
+        var attributes: [NSAttributedString.Key: Any] = [.font: font]
+        if alert {
+            attributes[.foregroundColor] = NSColor.systemRed
+        }
         if accounts.count == 1, let account = accounts.first {
             button.image = RingGauge.image(fraction: sessionFraction(account), alert: alert)
             button.imagePosition = .imageLeft
-            button.attributedTitle = NSAttributedString(string: title(for: account, compact: false),
-                                                        attributes: attributes)
+            if alert {
+                button.attributedTitle = NSAttributedString(string: title(for: account, compact: false),
+                                                            attributes: attributes)
+            } else {
+                button.font = font
+                button.title = title(for: account, compact: false)
+            }
             return
         }
         button.image = nil
@@ -810,7 +817,7 @@ enum GraphicInsets {
 /// A template image unless red, so the menu bar tints it like its other icons on any wallpaper or appearance.
 enum RingGauge {
     static let size: CGFloat = 14
-    static let lineWidth: CGFloat = 1.75
+    static let lineWidth: CGFloat = 2.25
 
     static func image(fraction: Double, alert: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
