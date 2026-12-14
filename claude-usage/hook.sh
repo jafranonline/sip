@@ -1,7 +1,10 @@
 #!/bin/sh
-# Claude Code hook (UserPromptSubmit, PreToolUse): refuse work while Velocity has paused this account.
-flag="$(dirname "$0")/pause.json"
+# Claude Code hook (UserPromptSubmit, PreToolUse): refuse work while Sip has paused this account.
+# Usage: hook.sh <account>
+# Hooks written by an older install pass no account; stay silent until ./install.sh rewrites them.
+[ -n "${1:-}" ] || exit 0
+flag="$(dirname "$0")/state/$1/pause.json"
 [ -f "$flag" ] || exit 0
 until=$(/usr/bin/sed -n 's/.*"until_local": *"\([^"]*\)".*/\1/p' "$flag")
-echo "Velocity: Claude usage limit reached. Paused until ${until:-the reset} so no usage credits are spent. Turn on \"Allow usage credits\" in the Velocity menu to continue now." >&2
+echo "Sip: Claude usage limit reached. Paused until ${until:-the reset} so no usage credits are spent. Turn on \"Allow usage credits\" in the Sip menu to continue now." >&2
 exit 2

@@ -1,13 +1,14 @@
-# Velocity
+# Sip
 
-A small macOS menu bar app for developers using Claude Code on a Claude subscription. It shows your current usage, starts your 5-hour session at times you choose, and stops Claude Code at the plan limit so you don't spend usage credits.
+A small macOS menu bar app for developers using Claude Code on a Claude subscription. It shows usage for each of your accounts, starts your 5-hour sessions at times you choose, stops Claude Code at the plan limit so you don't spend usage credits, and helps you notice when a session's context gets expensive.
 
 ## What it does
 
-- **Menu bar**: session usage and time to reset (`36% · 1h20`). Turns red at 90%. Click for weekly usage and settings.
-- **Session start**: at each time in `start_times` it sends "Hi" to Claude Code (Haiku) if no session is running, so the 5-hour window starts when you want it to.
-- **High-usage alert**: a macOS notification (and Telegram, if set up) once per window when the session passes 90% with more than an hour left.
-- **Credit guard**: with "Allow usage credits" off, as soon as the 5-hour, weekly or a model-specific limit is reached, or credits start being spent, every Claude Code process on the watched account is frozen and new prompts are refused. Everything resumes on its own when the limit resets. Turn "Allow usage credits" on to resume right away.
+- **Menu bar**: per account, session usage and time to reset. One account: `36% · 1h20`. Several: `P 36% · 1h20  O 5% · 2h10`. Turns red at 90% or when paused. The menu adds weekly usage, pace (`Pace 7%/h · limit at 18:10`) and a credits switch per account.
+- **Session start**: at each of an account's `start_times` it sends "Hi" to Claude Code (Haiku) if no session is running, so the 5-hour window starts when you want it to.
+- **High-usage alert**: a macOS notification once per window when the session passes `alert_percent` with enough time left.
+- **Credit guard**: with "Allow usage credits" off, as soon as the 5-hour, weekly or a model-specific limit is reached, or credits start being spent, every Claude Code process on that account is frozen and new prompts are refused. Everything resumes on its own at the reset.
+- **Token assist**: a Claude Code statusline (`ctx 84k/200k 42% · 5h 21% 2h49 · wk 71%`) and a one-line `/compact` suggestion once a session's context passes `context_warn_tokens`. No AI calls, nothing sent anywhere.
 
 ## Requirements
 
@@ -18,31 +19,46 @@ A small macOS menu bar app for developers using Claude Code on a Claude subscrip
 ## Install
 
 ```sh
-git clone https://github.com/jafranonline/velocity.git ~/Tools/velocity
-cd ~/Tools/velocity
+git clone https://github.com/jafranonline/sip.git ~/Tools/sip
+cd ~/Tools/sip
 ./install.sh            # first run creates claude-usage/config.json
 $EDITOR claude-usage/config.json
-./install.sh            # builds the app, loads the jobs, adds the pause hook
+./install.sh            # builds the app, loads the jobs, adds hooks and statusline
 ```
 
-Re-run `./install.sh` after every config change. `./uninstall.sh` removes the jobs and the hook and unfreezes anything paused.
+`./uninstall.sh` removes the jobs, hooks and statusline and unfreezes anything paused.
+
+After editing `config.json` later: changes to limits, alerts and `credits_allowed` apply on the next check. After changing `start_times`, use "Apply schedule" in the menu. Adding or removing an account needs `./install.sh`.
 
 ## Config (`claude-usage/config.json`)
 
+```json
+{
+  "accounts": [
+    { "name": "personal", "claude_config_dir": "~/.claude", "start_times": ["06:00", "11:00"],
+      "credits_allowed": false, "alert_percent": 90, "alert_min_remaining_minutes": 60 },
+    { "name": "office", "claude_config_dir": "~/.claude-office", "start_times": ["09:00"] }
+  ],
+  "check_interval_minutes": 5,
+  "token_assist": { "context_warn_tokens": 120000 }
+}
+```
+
 | Key | Meaning |
 |---|---|
-| `claude_config_dir` | Claude Code config dir to watch. `~/.claude` unless you use `CLAUDE_CONFIG_DIR`. |
-| `start_times` | `HH:MM` list for session starts, e.g. `["06:00", "11:00"]`. Empty for none. |
+| `name` | Lowercase letters, digits, dashes. Unique. Names the account's state folder. |
+| `claude_config_dir` | Claude Code config dir of the account (`CLAUDE_CONFIG_DIR`). |
+| `start_times` | `HH:MM` list for session starts. Empty for none. |
 | `credits_allowed` | `false`: the credit guard is active. The menu toggles this. |
-| `check_interval_minutes` | Normal usage check interval. Drops to 1 minute at 90%+ and while paused. |
 | `alert_percent`, `alert_min_remaining_minutes` | High-usage alert threshold. |
-| `telegram_token_keychain_item`, `telegram_chat_keychain_item` | Optional Keychain item names holding a Telegram bot token and your chat id. |
+| `check_interval_minutes` | Normal usage check interval. Drops to 1 minute at 90%+ and while paused. |
+| `context_warn_tokens` | Context size where the statusline turns yellow and the `/compact` hint appears. |
 
-Store Telegram values with `security add-generic-password -a "$USER" -s <item-name> -w <value>`.
+An old single-account config is converted automatically the first time Sip reads it.
 
 ## Things to know
 
-- Usage comes from the endpoint behind Claude Code's `/usage` command, signed in with your own Claude Code login from the Keychain. It is undocumented and can change; failures show as "Last check failed" in the menu and in `claude-usage/logs/guard.log`.
+- Usage comes from the endpoint behind Claude Code's `/usage` command, signed in with each account's own Claude Code login from the Keychain. It is undocumented and can change; failures show as "Last check failed" in the menu and in `claude-usage/logs/guard.log`.
 - A freeze is a real `SIGSTOP`: a paused terminal doesn't respond until the reset, and a reply that was streaming errors and needs a retry.
 - Session starts and checks need the Mac awake and you logged in.
-- The pause hook is added to `<claude_config_dir>/settings.json` (a backup is kept as `settings.json.velocity-backup`). Other hooks are left alone.
+- Install edits each account's `settings.json` (backup kept as `settings.json.sip-backup`): the pause and context hooks are added, other hooks are left alone. The statusline is installed only if you don't already have one.

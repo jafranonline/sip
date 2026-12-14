@@ -1,13 +1,16 @@
-# Velocity
+# Sip
 
-Shareable macOS menu bar app plus modules for Claude Code developers (and later other automation tools). No user-specific paths in code: everything resolves from the repo location; per-user settings live in gitignored `claude-usage/config.json`.
+Shareable macOS menu bar app plus modules for Claude Code developers. No user-specific paths in code: everything resolves from the repo location; per-user settings live in gitignored `claude-usage/config.json`.
 
-- `install.sh` / `uninstall.sh` - build the app, install or remove agents and the Claude Code pause hook.
-- `app/` - `Velocity.swift` (AppKit `NSStatusItem`), `Info.plist`, `build.sh` -> `build/Velocity.app`. Finds modules relative to the bundle.
+- `install.sh` / `uninstall.sh` - build the app, install or remove agents, hooks and statusline.
+- `app/` - `Sip.swift` (AppKit `NSStatusItem`, one block per account), `Info.plist`, `build.sh` -> `build/Sip.app`. Finds modules relative to the bundle.
 - `claude-usage/` - module 1.
-  - `usage_guard.py` - `start` | `check` (every 60 s, fetches when due: 5 min, 1 min at 90%+/paused) | `refresh` | `install` | `uninstall`. Alerts, credit guard (pause = SIGSTOP matching `claude` processes + `pause.json` flag; auto-resume at reset or when credits allowed).
-  - `hook.sh` - UserPromptSubmit/PreToolUse gate, exits 2 while `pause.json` exists.
-  - `config.example.json` -> `config.json` (gitignored). Runtime: `usage.json`, `pause.json`, `state.json`, `logs/`.
-- `README.md` - install guide. `.private/plans/` - local plans (gitignored, not published).
+  - `usage_guard.py` - `start <account>` | `check` (every 60 s, per account fetches when due: 5 min, 1 min at 90%+/paused) | `refresh` | `schedule` (rewrites start agents only) | `install` | `uninstall`. Alerts, credit guard (pause = SIGSTOP matching `claude` processes + `pause.json` flag; auto-resume at reset or when credits allowed). Migrates an old single-account config on first load.
+  - `hook.sh <account>` - UserPromptSubmit/PreToolUse gate, exits 2 while `state/<account>/pause.json` exists.
+  - `statusline.py` - Claude Code statusLine: context tokens, 5-hour and weekly usage.
+  - `context_hook.py <account>` - UserPromptSubmit nudge to `/compact` past `token_assist.context_warn_tokens`. Never blocks.
+  - `config.example.json` -> `config.json` (gitignored): `accounts` list, `check_interval_minutes`, `token_assist`.
+  - Runtime (gitignored): `state/<account>/{usage,pause,state,context}.json`, `logs/guard.log` (every line carries `account=`).
+- `README.md` - install guide. `.private/plans/` - local plans (not published).
 
-LaunchAgents: `dev.velocity.{app,claude-check,claude-start}`. Process match: `CLAUDE_CONFIG_DIR` in process env equals `claude_config_dir` (absent = `~/.claude`).
+LaunchAgents: `dev.sip.{app,check}` and `dev.sip.start.<account>`; install also removes any `dev.velocity.*`. Process match: `CLAUDE_CONFIG_DIR` in process env equals the account's `claude_config_dir` (absent = `~/.claude`).

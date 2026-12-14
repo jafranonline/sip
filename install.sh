@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Velocity.app and install the claude-usage module (agents + Claude Code pause hook).
+# Build Sip.app and install the claude-usage module (agents, hooks, statusline).
 set -eu
 cd "$(dirname "$0")"
 ./app/build.sh

@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>dev.velocity</string>
+	<string>dev.sip</string>
 	<key>CFBundleName</key>
-	<string>Velocity</string>
+	<string>Sip</string>
 	<key>CFBundleExecutable</key>
-	<string>Velocity</string>
+	<string>Sip</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

@@ -1,10 +1,14 @@
 {
-  "claude_config_dir": "~/.claude",
-  "start_times": [],
-  "credits_allowed": false,
+  "accounts": [
+    {
+      "name": "personal",
+      "claude_config_dir": "~/.claude",
+      "start_times": ["06:00", "11:00", "16:00"],
+      "credits_allowed": false,
+      "alert_percent": 90,
+      "alert_min_remaining_minutes": 60
+    }
+  ],
   "check_interval_minutes": 5,
-  "alert_percent": 90,
-  "alert_min_remaining_minutes": 60,
-  "telegram_token_keychain_item": "",
-  "telegram_chat_keychain_item": ""
+  "token_assist": { "context_warn_tokens": 120000 }
 }

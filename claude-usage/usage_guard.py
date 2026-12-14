@@ -1,12 +1,13 @@
 #!/usr/bin/python3
-"""Velocity claude-usage module: watch a Claude plan's usage, start sessions on schedule,
+"""Sip claude-usage module: watch Claude plan usage per account, start sessions on schedule,
 and keep Claude Code off usage credits.
 
-usage_guard.py start      send "Hi" if the 5-hour session is empty
-usage_guard.py check      scheduled every minute; fetches usage when due, alerts, pauses, resumes
-usage_guard.py refresh    fetch usage now (menu "Refresh now")
-usage_guard.py install    write and load the LaunchAgents and the pause hook from config.json
-usage_guard.py uninstall  remove agents and hook, resume anything paused
+usage_guard.py start <account>  send "Hi" if the account's 5-hour session is empty
+usage_guard.py check            scheduled every minute; per account fetches usage when due, alerts, pauses, resumes
+usage_guard.py refresh          fetch usage now for every account (menu "Refresh now")
+usage_guard.py schedule         rewrite the session-start agents from config.json (menu "Apply schedule")
+usage_guard.py install          write and load all agents, hooks and statusline from config.json
+usage_guard.py uninstall        remove agents, hooks and statusline, resume anything paused
 """
 import datetime as dt
 import hashlib
@@ -14,12 +15,12 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import List, Optional
@@ -27,32 +28,36 @@ from typing import List, Optional
 MODULE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = MODULE_DIR.parent
 LOG_FILE = MODULE_DIR / "logs" / "guard.log"
-STATE_FILE = MODULE_DIR / "state.json"
-CACHE_FILE = MODULE_DIR / "usage.json"
-PAUSE_FILE = MODULE_DIR / "pause.json"
+STATE_ROOT = MODULE_DIR / "state"
 CONFIG_FILE = MODULE_DIR / "config.json"
 EXAMPLE_CONFIG = MODULE_DIR / "config.example.json"
 HOOK_SCRIPT = MODULE_DIR / "hook.sh"
-APP_BINARY = ROOT_DIR / "build" / "Velocity.app" / "Contents" / "MacOS" / "Velocity"
+CONTEXT_HOOK_SCRIPT = MODULE_DIR / "context_hook.py"
+STATUSLINE_SCRIPT = MODULE_DIR / "statusline.py"
+OWN_SCRIPT_SUFFIXES = ("claude-usage/hook.sh", "claude-usage/context_hook.py", "claude-usage/statusline.py")
+APP_BINARY = ROOT_DIR / "build" / "Sip.app" / "Contents" / "MacOS" / "Sip"
 AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
-LABEL_PREFIX = "dev.velocity"
-OWNED_LABELS = [f"{LABEL_PREFIX}.{name}" for name in ("app", "claude-start", "claude-check")]
+LABEL_PREFIX = "dev.sip"
+LEGACY_LABEL_PREFIX = "dev.velocity"
 DEFAULT_CLAUDE_DIR = Path.home() / ".claude"
+LEGACY_STATE_FILES = ("usage.json", "pause.json", "state.json")
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 FAST_INTERVAL = dt.timedelta(minutes=1)
 FAST_FROM_PERCENT = 90.0
 
-DEFAULTS = {
-    "claude_config_dir": "~/.claude",
+ACCOUNT_DEFAULTS = {
     "start_times": [],
     "credits_allowed": False,
-    "check_interval_minutes": 5,
     "alert_percent": 90,
     "alert_min_remaining_minutes": 60,
-    "telegram_token_keychain_item": "",
-    "telegram_chat_keychain_item": "",
 }
+DEFAULT_CHECK_INTERVAL = 5
+DEFAULT_CONTEXT_WARN_TOKENS = 120000
+ACCOUNT_NAME = re.compile(r"[a-z0-9-]+")
+START_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+
+
 
 
 class UsageError(Exception):
@@ -73,25 +78,107 @@ def read_json(path: Path) -> dict:
     except FileNotFoundError:
         return {}
     except ValueError as exc:
-        log("json_unreadable", file=path.name, error=repr(exc))
+        log("json_unreadable", file=str(path), error=repr(exc))
         return {}
 
 
 def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     tmp.replace(path)
 
 
-def load_config() -> dict:
-    config = {**DEFAULTS, **read_json(CONFIG_FILE)}
-    bad = [t for t in config["start_times"] if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(t))]
-    if bad:
-        sys.exit(f"config.json: start_times must be HH:MM, got {bad}")
-    if not isinstance(config["check_interval_minutes"], int) or config["check_interval_minutes"] < 1:
-        sys.exit("config.json: check_interval_minutes must be a positive integer")
-    config["claude_config_dir"] = str(Path(config["claude_config_dir"]).expanduser())
+def state_dir(account: dict) -> Path:
+    return STATE_ROOT / account["name"]
+
+
+def state_file(account: dict, filename: str) -> Path:
+    return state_dir(account) / filename
+
+
+def account_name_for(config_dir: str) -> str:
+    base = Path(config_dir).expanduser().name.lstrip(".").lower()
+    return re.sub(r"[^a-z0-9-]+", "-", base).strip("-") or "default"
+
+
+def migrate_legacy(raw: dict) -> dict:
+    """Wrap the old single-account config into accounts[0], drop Telegram keys, move state files per account."""
+    config_dir = raw["claude_config_dir"]
+    name = account_name_for(config_dir)
+    account = {"name": name, "claude_config_dir": config_dir,
+               **{key: raw.get(key, default) for key, default in ACCOUNT_DEFAULTS.items()}}
+    config = {
+        "accounts": [account],
+        "check_interval_minutes": raw.get("check_interval_minutes", DEFAULT_CHECK_INTERVAL),
+        "token_assist": {"context_warn_tokens": DEFAULT_CONTEXT_WARN_TOKENS},
+    }
+    write_json(CONFIG_FILE, config)
+    moved = []
+    for filename in LEGACY_STATE_FILES:
+        old = MODULE_DIR / filename
+        if old.exists():
+            target = STATE_ROOT / name / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            old.replace(target)
+            moved.append(filename)
+    log("config_migrated", account=name, claude_config_dir=config_dir, moved_state=moved)
     return config
+
+
+def validate_account(index: int, entry: object) -> dict:
+    where = f"config.json: accounts[{index}]"
+    if not isinstance(entry, dict):
+        sys.exit(f"{where} must be an object")
+    account = {**ACCOUNT_DEFAULTS, **entry}
+    name = account.get("name")
+    if not isinstance(name, str) or not ACCOUNT_NAME.fullmatch(name):
+        sys.exit(f"{where}: name must be lowercase letters, digits and dashes, got {name!r}")
+    if not isinstance(account.get("claude_config_dir"), str):
+        sys.exit(f"{where} ({name}): claude_config_dir is required")
+    times = account["start_times"]
+    bad = [t for t in times if not START_TIME.fullmatch(str(t))] if isinstance(times, list) else [times]
+    if bad:
+        sys.exit(f"{where} ({name}): start_times must be a list of HH:MM, got {bad}")
+    if not isinstance(account["credits_allowed"], bool):
+        sys.exit(f"{where} ({name}): credits_allowed must be true or false")
+    for key in ("alert_percent", "alert_min_remaining_minutes"):
+        if not isinstance(account[key], (int, float)) or isinstance(account[key], bool) or account[key] < 0:
+            sys.exit(f"{where} ({name}): {key} must be a non-negative number")
+    account["claude_config_dir"] = str(Path(account["claude_config_dir"]).expanduser())
+    return account
+
+
+def load_config() -> dict:
+    if not CONFIG_FILE.exists():
+        sys.exit(f"{CONFIG_FILE} not found; copy config.example.json to config.json and edit it")
+    raw = read_json(CONFIG_FILE)
+    if "accounts" not in raw and "claude_config_dir" in raw:
+        raw = migrate_legacy(raw)
+    entries = raw.get("accounts")
+    if not isinstance(entries, list) or not entries:
+        sys.exit("config.json: accounts must be a non-empty list")
+    accounts = [validate_account(i, entry) for i, entry in enumerate(entries)]
+    for key in ("name", "claude_config_dir"):
+        values = [a[key] for a in accounts]
+        dupes = sorted({v for v in values if values.count(v) > 1})
+        if dupes:
+            sys.exit(f"config.json: duplicate account {key}: {dupes}")
+    interval = raw.get("check_interval_minutes", DEFAULT_CHECK_INTERVAL)
+    if not isinstance(interval, int) or isinstance(interval, bool) or interval < 1:
+        sys.exit("config.json: check_interval_minutes must be a positive integer")
+    warn = (raw.get("token_assist") or {}).get("context_warn_tokens", DEFAULT_CONTEXT_WARN_TOKENS)
+    if not isinstance(warn, int) or isinstance(warn, bool) or warn < 1:
+        sys.exit("config.json: token_assist.context_warn_tokens must be a positive integer")
+    return {"accounts": accounts, "check_interval_minutes": interval,
+            "token_assist": {"context_warn_tokens": warn}}
+
+
+def find_account(config: dict, name: str) -> dict:
+    for account in config["accounts"]:
+        if account["name"] == name:
+            return account
+    sys.exit(f"no account named {name!r} in config.json (have: {', '.join(a['name'] for a in config['accounts'])})")
 
 
 def is_default_dir(config_dir: str) -> bool:
@@ -99,8 +186,6 @@ def is_default_dir(config_dir: str) -> bool:
 
 
 def keychain(service: str) -> Optional[str]:
-    if not service:
-        return None
     result = subprocess.run(
         ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
         capture_output=True, text=True,
@@ -110,9 +195,9 @@ def keychain(service: str) -> Optional[str]:
     return result.stdout.strip() or None
 
 
-def access_token(config: dict) -> str:
+def access_token(account: dict) -> str:
     """Claude Code keeps its login under a service name suffixed with a hash of a non-default config dir."""
-    config_dir = config["claude_config_dir"]
+    config_dir = account["claude_config_dir"]
     plain = "Claude Code-credentials"
     suffixed = f"{plain}-{hashlib.sha256(config_dir.encode()).hexdigest()[:8]}"
     services = [plain] if is_default_dir(config_dir) else [suffixed, plain]
@@ -127,9 +212,9 @@ def access_token(config: dict) -> str:
     raise UsageError(f"no readable Claude Code login in keychain (tried {services})")
 
 
-def fetch_usage(config: dict) -> dict:
+def fetch_usage(account: dict) -> dict:
     request = urllib.request.Request(USAGE_URL, headers={
-        "Authorization": f"Bearer {access_token(config)}",
+        "Authorization": f"Bearer {access_token(account)}",
         "anthropic-beta": "oauth-2025-04-20",
     })
     try:
@@ -179,29 +264,20 @@ def session_is_empty(session: dict, now: dt.datetime) -> bool:
     return resets is None or resets <= now or not session.get("utilization")
 
 
-def needs_alert(session: dict, now: dt.datetime, config: dict) -> bool:
+def needs_alert(session: dict, now: dt.datetime, account: dict) -> bool:
     resets = parse_time(session.get("resets_at"))
     if resets is None:
         return False
-    remaining = dt.timedelta(minutes=config["alert_min_remaining_minutes"])
-    return (session.get("utilization") or 0) >= config["alert_percent"] and resets - now > remaining
+    remaining = dt.timedelta(minutes=account["alert_min_remaining_minutes"])
+    return (session.get("utilization") or 0) >= account["alert_percent"] and resets - now > remaining
 
 
-def notify(config: dict, title: str, message: str) -> None:
-    script = f"display notification {json.dumps(message)} with title {json.dumps(title)} sound name \"Sosumi\""
+def notify(account: dict, title: str, message: str) -> None:
+    text = f"[{account['name']}] {message}"
+    script = f"display notification {json.dumps(text)} with title {json.dumps(title)} sound name \"Sosumi\""
     result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True)
     if result.returncode != 0:
-        log("mac_notify_failed", error=result.stderr.strip())
-
-    token = keychain(config["telegram_token_keychain_item"])
-    chat = keychain(config["telegram_chat_keychain_item"])
-    if not token or not chat:
-        return
-    data = urllib.parse.urlencode({"chat_id": chat, "text": f"{title}: {message}"}).encode()
-    try:
-        urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=20).close()
-    except (urllib.error.URLError, TimeoutError) as exc:
-        log("telegram_failed", http=getattr(exc, "code", None), error=type(exc).__name__)
+        log("mac_notify_failed", account=account["name"], error=result.stderr.strip())
 
 
 def claude_processes(config_dir: str) -> List[int]:
@@ -222,7 +298,7 @@ def claude_processes(config_dir: str) -> List[int]:
     return matched
 
 
-def signal_all(pids: List[int], sig: int) -> List[int]:
+def signal_all(account: dict, pids: List[int], sig: int) -> List[int]:
     reached = []
     for pid in pids:
         try:
@@ -231,34 +307,35 @@ def signal_all(pids: List[int], sig: int) -> List[int]:
         except ProcessLookupError:
             continue
         except PermissionError as exc:
-            log("signal_denied", pid=pid, signal=sig, error=repr(exc))
+            log("signal_denied", account=account["name"], pid=pid, signal=sig, error=repr(exc))
     return reached
 
 
-def pause(config: dict, reason: str, until: dt.datetime) -> None:
-    frozen = signal_all(claude_processes(config["claude_config_dir"]), signal.SIGSTOP)
+def pause(account: dict, reason: str, until: dt.datetime) -> None:
+    frozen = signal_all(account, claude_processes(account["claude_config_dir"]), signal.SIGSTOP)
     local_until = until.astimezone().strftime("%a %H:%M")
-    write_json(PAUSE_FILE, {"reason": reason, "until": until.isoformat(timespec="seconds"),
-                            "until_local": local_until, "pids": frozen})
-    log("paused", reason=reason, until=until.isoformat(timespec="seconds"), frozen=frozen)
-    notify(config, "Claude Code paused",
+    write_json(state_file(account, "pause.json"), {"reason": reason, "until": until.isoformat(timespec="seconds"),
+                                                   "until_local": local_until, "pids": frozen})
+    log("paused", account=account["name"], reason=reason, until=until.isoformat(timespec="seconds"), frozen=frozen)
+    notify(account, "Claude Code paused",
            f"{reason}. {len(frozen)} session(s) frozen until {local_until} to avoid usage credits.")
 
 
-def resume(config: dict, why: str) -> None:
-    state = read_json(PAUSE_FILE)
-    pids = set(state.get("pids", [])) | set(claude_processes(config["claude_config_dir"]))
-    resumed = signal_all(sorted(pids), signal.SIGCONT)
-    PAUSE_FILE.unlink(missing_ok=True)
-    log("resumed", why=why, processes=resumed)
-    notify(config, "Claude Code resumed", f"{why}. {len(resumed)} session(s) unfrozen.")
+def resume(account: dict, why: str) -> None:
+    pause_path = state_file(account, "pause.json")
+    pids = set(read_json(pause_path).get("pids", [])) | set(claude_processes(account["claude_config_dir"]))
+    resumed = signal_all(account, sorted(pids), signal.SIGCONT)
+    pause_path.unlink(missing_ok=True)
+    log("resumed", account=account["name"], why=why, processes=resumed)
+    notify(account, "Claude Code resumed", f"{why}. {len(resumed)} session(s) unfrozen.")
 
 
-def enforce(config: dict, body: dict, previous: dict, now: dt.datetime) -> None:
+def enforce(account: dict, body: dict, previous: dict, now: dt.datetime) -> None:
     """Pause on a reached limit or on credits being spent; freeze sessions started while paused."""
-    if config["credits_allowed"]:
-        if PAUSE_FILE.exists():
-            resume(config, "usage credits allowed")
+    pause_path = state_file(account, "pause.json")
+    if account["credits_allowed"]:
+        if pause_path.exists():
+            resume(account, "usage credits allowed")
         return
     limits = all_limits(body)
     hit = [l for l in limits if l["percent"] >= 100]
@@ -266,13 +343,13 @@ def enforce(config: dict, body: dict, previous: dict, now: dt.datetime) -> None:
     credits_before = previous.get("used_credits")
     credits_rising = credits_now is not None and credits_before is not None and credits_now > credits_before
 
-    if PAUSE_FILE.exists():
-        late = signal_all(claude_processes(config["claude_config_dir"]), signal.SIGSTOP)
-        known = set(read_json(PAUSE_FILE).get("pids", []))
+    if pause_path.exists():
+        late = signal_all(account, claude_processes(account["claude_config_dir"]), signal.SIGSTOP)
+        state = read_json(pause_path)
+        known = set(state.get("pids", []))
         if set(late) - known:
-            state = read_json(PAUSE_FILE)
-            write_json(PAUSE_FILE, {**state, "pids": sorted(known | set(late))})
-            log("froze_new_sessions", pids=sorted(set(late) - known))
+            write_json(pause_path, {**state, "pids": sorted(known | set(late))})
+            log("froze_new_sessions", account=account["name"], pids=sorted(set(late) - known))
         return
     if not hit and not credits_rising:
         return
@@ -283,38 +360,40 @@ def enforce(config: dict, body: dict, previous: dict, now: dt.datetime) -> None:
         reason = "Limit reached: " + ", ".join(l["name"] for l in hit)
     else:
         reason = f"Usage credits being spent ({credits_before} -> {credits_now})"
-    pause(config, reason, until)
+    pause(account, reason, until)
 
 
-def is_due(previous: dict, now: dt.datetime, config: dict) -> bool:
+def is_due(previous: dict, now: dt.datetime, account: dict, interval_minutes: int) -> bool:
     fetched = parse_time(previous.get("fetched_at"))
     if fetched is None or previous.get("error"):
         return True
-    fast = PAUSE_FILE.exists() or max(
+    fast = state_file(account, "pause.json").exists() or max(
         [(previous.get(k) or {}).get("utilization") or 0 for k in ("session", "weekly")] + [0]
     ) >= FAST_FROM_PERCENT
-    interval = FAST_INTERVAL if fast else dt.timedelta(minutes=config["check_interval_minutes"])
+    interval = FAST_INTERVAL if fast else dt.timedelta(minutes=interval_minutes)
     return now - fetched >= interval - dt.timedelta(seconds=5)
 
 
-def check(force: bool = False) -> None:
-    config = load_config()
+def check_account(account: dict, interval_minutes: int, force: bool) -> None:
+    name = account["name"]
+    pause_path = state_file(account, "pause.json")
+    cache_path = state_file(account, "usage.json")
     now = dt.datetime.now(dt.timezone.utc)
-    if PAUSE_FILE.exists():
-        until = parse_time(read_json(PAUSE_FILE).get("until"))
+    if pause_path.exists():
+        until = parse_time(read_json(pause_path).get("until"))
         if until is None or now >= until:
-            resume(config, "limit reset")
-    previous = read_json(CACHE_FILE)
-    if not force and not is_due(previous, now, config):
+            resume(account, "limit reset")
+    previous = read_json(cache_path)
+    if not force and not is_due(previous, now, account, interval_minutes):
         return
     try:
-        body = fetch_usage(config)
+        body = fetch_usage(account)
     except UsageError as exc:
-        log("check_failed", error=str(exc))
-        write_json(CACHE_FILE, {**previous, "error": str(exc), "failed_at": now.isoformat(timespec="seconds")})
+        log("check_failed", account=name, error=str(exc))
+        write_json(cache_path, {**previous, "error": str(exc), "failed_at": now.isoformat(timespec="seconds")})
         return
     session = body["five_hour"]
-    write_json(CACHE_FILE, {
+    write_json(cache_path, {
         "fetched_at": now.isoformat(timespec="seconds"),
         "session": limit_view(session),
         "weekly": limit_view(body.get("seven_day")),
@@ -324,22 +403,32 @@ def check(force: bool = False) -> None:
     percent = session.get("utilization")
     old_percent = (previous.get("session") or {}).get("utilization")
     if old_percent is None or int(old_percent) != int(percent or 0) or previous.get("error"):
-        log("check", utilization=percent, resets_at=session.get("resets_at"))
+        log("check", account=name, utilization=percent, resets_at=session.get("resets_at"))
 
-    enforce(config, body, previous, now)
+    enforce(account, body, previous, now)
 
-    if PAUSE_FILE.exists() or not needs_alert(session, now, config):
+    if pause_path.exists() or not needs_alert(session, now, account):
         return
     reset = parse_time(session["resets_at"])
     window = reset.strftime("%Y-%m-%dT%H:%M")
-    if read_json(STATE_FILE).get("alerted_window") == window:
+    state_path = state_file(account, "state.json")
+    if read_json(state_path).get("alerted_window") == window:
         return
     minutes_left = int((reset - now).total_seconds() // 60)
-    notify(config, "Claude usage high",
+    notify(account, "Claude usage high",
            f"Session at {percent:.0f}% with {minutes_left} min left (resets {reset.astimezone():%H:%M}). "
            "Avoid long-running tasks until then.")
-    write_json(STATE_FILE, {"alerted_window": window})
-    log("alert_sent", utilization=percent, minutes_left=minutes_left)
+    write_json(state_path, {"alerted_window": window})
+    log("alert_sent", account=name, utilization=percent, minutes_left=minutes_left)
+
+
+def check(force: bool = False) -> None:
+    config = load_config()
+    for account in config["accounts"]:
+        try:
+            check_account(account, config["check_interval_minutes"], force)
+        except Exception as exc:
+            log("check_error", account=account["name"], error=repr(exc))
 
 
 def claude_binary() -> str:
@@ -349,121 +438,150 @@ def claude_binary() -> str:
     return found
 
 
-def start() -> None:
-    config = load_config()
+def start(name: str) -> None:
+    account = find_account(load_config(), name)
     now = dt.datetime.now(dt.timezone.utc)
     try:
-        session = fetch_usage(config)["five_hour"]
+        session = fetch_usage(account)["five_hour"]
     except UsageError as exc:
-        log("start_usage_unknown", error=str(exc), action="sending hi anyway")
-        send_hi(config)
+        log("start_usage_unknown", account=name, error=str(exc), action="sending hi anyway")
+        send_hi(account)
         return
     if session_is_empty(session, now):
-        log("start_session_empty", utilization=session.get("utilization"))
-        send_hi(config)
+        log("start_session_empty", account=name, utilization=session.get("utilization"))
+        send_hi(account)
     else:
-        log("start_session_active", utilization=session.get("utilization"), resets_at=session.get("resets_at"))
+        log("start_session_active", account=name, utilization=session.get("utilization"),
+            resets_at=session.get("resets_at"))
 
 
-def send_hi(config: dict) -> None:
-    if PAUSE_FILE.exists():
-        log("hi_skipped", reason="paused")
+def send_hi(account: dict) -> None:
+    name = account["name"]
+    if state_file(account, "pause.json").exists():
+        log("hi_skipped", account=name, reason="paused")
         return
     env = {**os.environ}
-    if is_default_dir(config["claude_config_dir"]):
+    if is_default_dir(account["claude_config_dir"]):
         env.pop("CLAUDE_CONFIG_DIR", None)
     else:
-        env["CLAUDE_CONFIG_DIR"] = config["claude_config_dir"]
+        env["CLAUDE_CONFIG_DIR"] = account["claude_config_dir"]
     try:
         result = subprocess.run([claude_binary(), "-p", "Hi", "--model", "haiku"],
                                 cwd=MODULE_DIR, env=env, capture_output=True, text=True, timeout=180)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        log("hi_failed", error=repr(exc))
-        notify(config, "Velocity", f"Session start failed: {exc}")
+        log("hi_failed", account=name, error=repr(exc))
+        notify(account, "Sip", f"Session start failed: {exc}")
         return
     if result.returncode != 0:
-        log("hi_failed", code=result.returncode, stderr=result.stderr.strip()[-300:])
-        notify(config, "Velocity", "Session start failed, see claude-usage/logs/guard.log")
+        log("hi_failed", account=name, code=result.returncode, stderr=result.stderr.strip()[-300:])
+        notify(account, "Sip", "Session start failed, see claude-usage/logs/guard.log")
         return
-    log("hi_sent")
+    log("hi_sent", account=name)
 
 
-def settings_path(config: dict) -> Path:
-    return Path(config["claude_config_dir"]) / "settings.json"
+def is_ours(command: object) -> bool:
+    """True for a hook or statusLine command that runs one of this repo's scripts, from any clone location."""
+    if not isinstance(command, str):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return any(token.endswith(OWN_SCRIPT_SUFFIXES) for token in tokens)
 
 
-def set_pause_hook(config: dict, enabled: bool) -> None:
-    """Add or remove the pause gate in the watched account's settings.json, leaving other hooks alone."""
-    path = settings_path(config)
-    settings = read_json(path) if path.exists() else {}
-    hooks = settings.setdefault("hooks", {})
-    command = str(HOOK_SCRIPT)
-    for event in ("UserPromptSubmit", "PreToolUse"):
-        groups = [g for g in hooks.get(event, [])
-                  if not any(h.get("command") == command for h in g.get("hooks", []))]
-        if enabled:
-            group = {"hooks": [{"type": "command", "command": command}]}
-            if event == "PreToolUse":
-                group["matcher"] = "*"
-            groups.append(group)
+def load_settings(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        settings = json.loads(path.read_text())
+    except ValueError as exc:
+        sys.exit(f"{path} is not valid JSON, not touching it: {exc}")
+    if not isinstance(settings, dict):
+        sys.exit(f"{path} is not a JSON object, not touching it")
+    return settings
+
+
+def hook_group(command: str, matcher: Optional[str] = None) -> dict:
+    group = {"hooks": [{"type": "command", "command": command}]}
+    if matcher:
+        group["matcher"] = matcher
+    return group
+
+
+def apply_settings(account: dict, enabled: bool) -> None:
+    """Add or remove this repo's hooks and statusline in the account's settings.json, leaving everything else alone."""
+    path = Path(account["claude_config_dir"]) / "settings.json"
+    if not enabled and not path.exists():
+        return
+    settings = load_settings(path)
+    hooks = settings.get("hooks") or {}
+    for event in list(hooks):
+        groups = [g for g in hooks[event] if not any(is_ours(h.get("command")) for h in g.get("hooks", []))]
         if groups:
             hooks[event] = groups
         else:
-            hooks.pop(event, None)
-    if not hooks:
-        settings.pop("hooks")
+            del hooks[event]
+    if enabled:
+        pause_command = f"{shlex.quote(str(HOOK_SCRIPT))} {account['name']}"
+        context_command = f"/usr/bin/python3 {shlex.quote(str(CONTEXT_HOOK_SCRIPT))} {account['name']}"
+        hooks.setdefault("UserPromptSubmit", []).extend([hook_group(pause_command), hook_group(context_command)])
+        hooks.setdefault("PreToolUse", []).append(hook_group(pause_command, "*"))
+    if hooks:
+        settings["hooks"] = hooks
+    else:
+        settings.pop("hooks", None)
+
+    statusline = settings.get("statusLine")
+    if enabled and statusline is None:
+        settings["statusLine"] = {"type": "command",
+                                  "command": f"/usr/bin/python3 {shlex.quote(str(STATUSLINE_SCRIPT))}"}
+        log("statusline_installed", account=account["name"])
+    elif enabled and not is_ours(statusline.get("command")):
+        log("statusline_kept_existing", account=account["name"], command=statusline.get("command"))
+        print(f"[{account['name']}] kept your existing statusLine; Sip's statusline was not installed")
+    elif not enabled and statusline is not None and is_ours(statusline.get("command")):
+        del settings["statusLine"]
+        log("statusline_removed", account=account["name"])
+
     if path.exists():
-        shutil.copy2(path, path.with_name("settings.json.velocity-backup"))
+        shutil.copy2(path, path.with_name("settings.json.sip-backup"))
     write_json(path, settings)
-    log("hook_" + ("installed" if enabled else "removed"), settings=str(path))
+    log("settings_installed" if enabled else "settings_cleaned", account=account["name"], settings=str(path))
 
 
-def agent_plist(label: str, args: list, schedule: dict, claude_dir: str) -> dict:
-    env = {"PATH": f"{Path(claude_binary()).parent}:/usr/bin:/bin:/usr/sbin:/sbin"}
-    if not is_default_dir(claude_dir):
-        env["CLAUDE_CONFIG_DIR"] = claude_dir
+def agent_plist(label: str, args: list, schedule: dict) -> dict:
     return {
         "Label": label,
         "ProgramArguments": args,
-        "EnvironmentVariables": env,
+        "EnvironmentVariables": {"PATH": f"{Path(claude_binary()).parent}:/usr/bin:/bin:/usr/sbin:/sbin"},
         "StandardOutPath": str(MODULE_DIR / "logs" / "launchd.log"),
         "StandardErrorPath": str(MODULE_DIR / "logs" / "launchd.log"),
         **schedule,
     }
 
 
-def unload_agents() -> None:
-    domain = f"gui/{os.getuid()}"
-    for label in OWNED_LABELS:
-        subprocess.run(["/bin/launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
-        (AGENTS_DIR / f"{label}.plist").unlink(missing_ok=True)
-
-
-def install() -> None:
-    if not CONFIG_FILE.exists():
-        shutil.copy2(EXAMPLE_CONFIG, CONFIG_FILE)
-        print(f"created {CONFIG_FILE} from the example; edit it, then run install again")
-    config = load_config()
-    if not Path(config["claude_config_dir"]).is_dir():
-        sys.exit(f"claude_config_dir does not exist: {config['claude_config_dir']}")
+def start_agents(config: dict) -> dict:
     script = ["/usr/bin/python3", str(Path(__file__).resolve())]
-    claude_dir = config["claude_config_dir"]
-    agents = {
-        f"{LABEL_PREFIX}.claude-check": agent_plist(f"{LABEL_PREFIX}.claude-check", script + ["check"],
-                                                    {"StartInterval": 60, "RunAtLoad": True}, claude_dir),
-    }
-    if config["start_times"]:
-        agents[f"{LABEL_PREFIX}.claude-start"] = agent_plist(f"{LABEL_PREFIX}.claude-start", script + ["start"], {
-            "StartCalendarInterval": [{"Hour": int(t[:2]), "Minute": int(t[3:])} for t in config["start_times"]],
-        }, claude_dir)
-    if APP_BINARY.exists():
-        agents[f"{LABEL_PREFIX}.app"] = {"Label": f"{LABEL_PREFIX}.app",
-                                         "ProgramArguments": [str(APP_BINARY)], "RunAtLoad": True}
+    agents = {}
+    for account in config["accounts"]:
+        if account["start_times"]:
+            label = f"{LABEL_PREFIX}.start.{account['name']}"
+            agents[label] = agent_plist(label, script + ["start", account["name"]], {
+                "StartCalendarInterval": [{"Hour": int(t[:2]), "Minute": int(t[3:])} for t in account["start_times"]],
+            })
+    return agents
 
-    LOG_FILE.parent.mkdir(exist_ok=True)
+
+def unload_agents(prefix: str) -> None:
+    domain = f"gui/{os.getuid()}"
+    for plist in AGENTS_DIR.glob(f"{prefix}*.plist"):
+        subprocess.run(["/bin/launchctl", "bootout", f"{domain}/{plist.stem}"], capture_output=True)
+        plist.unlink()
+
+
+def load_agents(agents: dict) -> None:
     AGENTS_DIR.mkdir(parents=True, exist_ok=True)
-    unload_agents()
-    set_pause_hook(config, True)
     domain = f"gui/{os.getuid()}"
     for label, data in agents.items():
         path = AGENTS_DIR / f"{label}.plist"
@@ -472,25 +590,68 @@ def install() -> None:
         result = subprocess.run(["/bin/launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True)
         if result.returncode != 0:
             sys.exit(f"launchctl bootstrap {label} failed: {result.stderr.strip()}")
-    log("installed", agents=sorted(agents), claude_config_dir=claude_dir, start_times=config["start_times"])
+
+
+def schedule() -> None:
+    config = load_config()
+    agents = start_agents(config)
+    LOG_FILE.parent.mkdir(exist_ok=True)
+    unload_agents(f"{LABEL_PREFIX}.start.")
+    load_agents(agents)
+    log("scheduled", agents=sorted(agents))
+    print(f"scheduled: {', '.join(sorted(agents)) or 'no start times'}")
+
+
+def install() -> None:
+    if not CONFIG_FILE.exists():
+        shutil.copy2(EXAMPLE_CONFIG, CONFIG_FILE)
+        sys.exit(f"created {CONFIG_FILE} from the example; edit it, then run install again")
+    config = load_config()
+    for account in config["accounts"]:
+        if not Path(account["claude_config_dir"]).is_dir():
+            sys.exit(f"account {account['name']}: claude_config_dir does not exist: {account['claude_config_dir']}")
+    script = ["/usr/bin/python3", str(Path(__file__).resolve())]
+    check_label = f"{LABEL_PREFIX}.check"
+    agents = {check_label: agent_plist(check_label, script + ["check"], {"StartInterval": 60, "RunAtLoad": True})}
+    agents.update(start_agents(config))
+    if APP_BINARY.exists():
+        agents[f"{LABEL_PREFIX}.app"] = {"Label": f"{LABEL_PREFIX}.app",
+                                         "ProgramArguments": [str(APP_BINARY)], "RunAtLoad": True}
+
+    LOG_FILE.parent.mkdir(exist_ok=True)
+    unload_agents(LEGACY_LABEL_PREFIX)
+    unload_agents(LABEL_PREFIX)
+    for account in config["accounts"]:
+        apply_settings(account, True)
+    load_agents(agents)
+    log("installed", agents=sorted(agents), accounts=[a["name"] for a in config["accounts"]])
     print(f"loaded: {', '.join(sorted(agents))}")
-    print(f"watching: {claude_dir}; start times: {', '.join(config['start_times']) or 'none'}; "
-          f"credits allowed: {config['credits_allowed']}")
+    for account in config["accounts"]:
+        print(f"watching {account['name']}: {account['claude_config_dir']}; start times: "
+              f"{', '.join(account['start_times']) or 'none'}; credits allowed: {account['credits_allowed']}")
 
 
 def uninstall() -> None:
     config = load_config()
-    unload_agents()
-    if PAUSE_FILE.exists():
-        resume(config, "Velocity uninstalled")
-    set_pause_hook(config, False)
-    log("uninstalled")
-    print("Velocity claude-usage agents and hook removed")
+    unload_agents(LEGACY_LABEL_PREFIX)
+    unload_agents(LABEL_PREFIX)
+    for account in config["accounts"]:
+        if state_file(account, "pause.json").exists():
+            resume(account, "Sip uninstalled")
+        apply_settings(account, False)
+    log("uninstalled", accounts=[a["name"] for a in config["accounts"]])
+    print("Sip agents, hooks and statusline removed")
+
+
+COMMANDS = {"check": check, "refresh": lambda: check(force=True), "schedule": schedule,
+            "install": install, "uninstall": uninstall}
+USAGE = "usage: usage_guard.py start <account>|check|refresh|schedule|install|uninstall"
 
 
 if __name__ == "__main__":
-    commands = {"start": start, "check": check, "refresh": lambda: check(force=True),
-                "install": install, "uninstall": uninstall}
-    if len(sys.argv) != 2 or sys.argv[1] not in commands:
-        sys.exit("usage: usage_guard.py start|check|refresh|install|uninstall")
-    commands[sys.argv[1]]()
+    if len(sys.argv) == 3 and sys.argv[1] == "start":
+        start(sys.argv[2])
+    elif len(sys.argv) == 2 and sys.argv[1] in COMMANDS:
+        COMMANDS[sys.argv[1]]()
+    else:
+        sys.exit(USAGE)
