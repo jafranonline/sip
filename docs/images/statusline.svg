@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="250" viewBox="0 0 880 250" font-family="'SF Mono', Menlo, 'JetBrains Mono', Consolas, monospace" font-size="14">
+  <rect width="880" height="250" rx="14" fill="#23211E"/>
+  <circle cx="24" cy="22" r="6" fill="#4A4640"/><circle cx="44" cy="22" r="6" fill="#4A4640"/><circle cx="64" cy="22" r="6" fill="#4A4640"/>
+  <g fill="#D9D4CB">
+    <text x="28" y="70"><tspan fill="#8E877C">&gt;</tspan> git commit -m "Add retry to the sync job" &amp;&amp; git push</text>
+    <text x="28" y="96" fill="#8E877C">  ⎿ main 3f2a91c Add retry to the sync job</text>
+    <text x="28" y="134"><tspan fill="#8E877C">&gt;</tspan> next: wire the retry count into config</text>
+    <text x="28" y="160" fill="#E09B6F">  Sip: work committed and context at 96k. /clear now starts the next task cheap.</text>
+  </g>
+  <line x1="20" x2="860" y1="190" y2="190" stroke="#3A3732"/>
+  <text x="28" y="220" fill="#B8B1A6">ctx 96k/200k 48% <tspan fill="#5F5A52">·</tspan> 5h 21% 2h49 <tspan fill="#5F5A52">·</tspan> wk 71%</text>
+</svg>

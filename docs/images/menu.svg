@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="470" viewBox="0 0 880 470" font-family="-apple-system, 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="880" height="470" rx="16" fill="#F4F1EC"/>
+  <!-- main menu -->
+  <g transform="translate(40 30)">
+    <rect width="380" height="410" rx="11" fill="#FBFAF8" stroke="#DCD6CC"/>
+    <text x="16" y="28" font-size="12" font-weight="600" fill="#8A847A">personal · updated 1m ago</text>
+    <g fill="#2B2823">
+      <text x="16" y="56" fill="#8A847A">◔</text><text x="40" y="56">Session 36% · resets 16:10 (in 1h20)</text>
+      <rect x="40" y="66" width="320" height="6" rx="3" fill="#E6E1D8"/><rect x="40" y="66" width="115" height="6" rx="3" fill="#C8693F"/>
+      <text x="16" y="98" fill="#8A847A">▦</text><text x="40" y="98">Weekly 71% · resets Fri 09:00</text>
+      <rect x="40" y="108" width="320" height="6" rx="3" fill="#E6E1D8"/><rect x="40" y="108" width="227" height="6" rx="3" fill="#C8693F"/>
+      <text x="16" y="140" fill="#8A847A">◷</text><text x="40" y="140">Pace 7%/h · limit at 18:10</text>
+      <rect x="40" y="150" width="320" height="52" rx="5" fill="#F1EDE6"/>
+      <polyline points="44,198 80,194 120,188 160,180 200,172 236,166 270,160" fill="none" stroke="#C8693F" stroke-width="2" stroke-linejoin="round"/>
+      <polyline points="270,160 356,150" fill="none" stroke="#C8693F" stroke-width="1.5" stroke-dasharray="3 3" opacity=".6"/>
+      <text x="16" y="230" fill="#8A847A">✎</text><text x="40" y="230">Context tip 13:42: /compact at 124k</text>
+      <text x="16" y="260" fill="#8A847A">◫</text><text x="40" y="260">Schedule · next 16:00 (in 1h10)</text><text x="352" y="260" fill="#8A847A">›</text>
+    </g>
+    <rect x="34" y="246" width="336" height="22" rx="5" fill="#C8693F" opacity=".12"/>
+    <line x1="10" x2="370" y1="284" y2="284" stroke="#E6E1D8"/>
+    <g fill="#2B2823">
+      <text x="40" y="310">Refresh now</text><text x="330" y="310" fill="#8A847A">⌘R</text>
+      <text x="40" y="340">Settings</text><text x="352" y="340" fill="#8A847A">›</text>
+    </g>
+    <line x1="10" x2="370" y1="356" y2="356" stroke="#E6E1D8"/>
+    <text x="40" y="384" fill="#2B2823">Quit Sip</text><text x="330" y="384" fill="#8A847A">⌘Q</text>
+  </g>
+  <!-- schedule submenu -->
+  <g transform="translate(432 262)">
+    <rect width="240" height="178" rx="11" fill="#FBFAF8" stroke="#DCD6CC"/>
+    <g fill="#2B2823">
+      <text x="20" y="28">06:00</text><text x="214" y="28" fill="#8A847A">›</text>
+      <text x="20" y="54">11:00</text><text x="214" y="54" fill="#8A847A">›</text>
+      <text x="20" y="80">16:00</text><text x="214" y="80" fill="#8A847A">›</text>
+      <line x1="10" x2="230" y1="94" y2="94" stroke="#E6E1D8"/>
+      <text x="20" y="118">Add time…</text>
+      <text x="20" y="144">Pause schedule</text>
+      <text x="20" y="168">Start session now</text>
+    </g>
+  </g>
+  <text x="460" y="60" font-size="13.5" fill="#5E5850">Per account: session and weekly usage,</text>
+  <text x="460" y="80" font-size="13.5" fill="#5E5850">burn rate with a projected limit time,</text>
+  <text x="460" y="100" font-size="13.5" fill="#5E5850">the last context tip and the next start.</text>
+  <text x="460" y="136" font-size="13.5" fill="#5E5850">Schedule: add or remove start times,</text>
+  <text x="460" y="156" font-size="13.5" fill="#5E5850">pause auto-start, or start a window now.</text>
+  <text x="460" y="192" font-size="13.5" fill="#5E5850">Settings: usage credits switch per account,</text>
+  <text x="460" y="212" font-size="13.5" fill="#5E5850">edit config, open the log.</text>
+</svg>
