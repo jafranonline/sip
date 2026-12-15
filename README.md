@@ -23,7 +23,7 @@ A small macOS menu bar app for people who live in Claude Code. It shows usage fo
 
 <img src="docs/images/menu.svg" alt="The Sip menu: session and weekly usage bars, pace chart, context tip, schedule submenu" width="760">
 
-| | |
+| Feature | What it does |
 |---|---|
 | **Live usage in the menu bar** | A ring that fills with session usage, then the percentage and time to reset. Several accounts sit side by side (`P 36% · 1h20  O 5% · 2h10`). Red at 90% or when paused. |
 | **Pace and projection** | The menu shows weekly usage, your burn rate and when you'll hit the limit at that rate (`Pace 7%/h · limit at 18:10`), plus a chart of the current window. |
@@ -127,7 +127,7 @@ Uninstall removes `subagent_model` and `auto_compact_window` settings only if yo
 ## How the credit guard works
 
 ```mermaid
-flowchart LR
+flowchart TD
     A[Check every 1 to 5 min] --> B{Limit reached<br>or credits in use?}
     B -- no --> A
     B -- yes --> C[Freeze Claude Code<br>for that account]
