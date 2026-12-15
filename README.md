@@ -47,7 +47,7 @@ A small macOS menu bar app for people who live in Claude Code. It shows usage fo
 ## Install
 
 ```sh
-git clone https://github.com/jafranonline/velocity.git ~/Tools/sip
+git clone https://github.com/jafranonline/sip.git ~/Tools/sip
 cd ~/Tools/sip
 scripts/install.sh
 ```
