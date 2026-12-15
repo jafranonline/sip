@@ -1,16 +1,17 @@
 #!/usr/bin/python3
 """Claude Code UserPromptSubmit hook: non-blocking nudges to /clear or /compact when the session context gets large.
 
-Usage: context_hook.py <account>   (hook JSON on stdin). Never blocks a prompt: failures are logged and ignored.
+Usage: context.py <account>   (hook JSON on stdin). Never blocks a prompt: failures are logged and ignored.
 """
 import datetime as dt
 import json
 import re
 import sys
+from pathlib import Path
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from usage_guard import (CONFIG_FILE, DEFAULT_CLEAR_HINT_TOKENS, DEFAULT_CONTEXT_WARN_TOKENS, log, read_json,
-                         state_file, write_json)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sip import (CONFIG_FILE, DEFAULT_CLEAR_HINT_TOKENS, DEFAULT_CONTEXT_WARN_TOKENS, log, read_json, state_file,
+                 write_json)
 
 TAIL_BYTES = 256 * 1024
 BAND_TOKENS = 40000

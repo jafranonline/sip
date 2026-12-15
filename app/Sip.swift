@@ -1,12 +1,12 @@
 import AppKit
 
-/// One limit as written to usage.json by usage_guard.py.
+/// One limit as written to usage.json by sip.py.
 struct Limit: Decodable {
     let utilization: Double?
     let resets_at: String?
 }
 
-/// The cache file usage_guard.py refreshes on every check.
+/// The cache file sip.py refreshes on every check.
 struct UsageCache: Decodable {
     let fetched_at: String?
     let session: Limit?
@@ -14,13 +14,13 @@ struct UsageCache: Decodable {
     let error: String?
 }
 
-/// Written by usage_guard.py while Claude Code is frozen at a limit.
+/// Written by sip.py while Claude Code is frozen at a limit.
 struct PauseState: Decodable {
     let reason: String
     let until: String
 }
 
-/// The newest /clear or /compact hint context_hook.py showed, from context.json.
+/// The newest /clear or /compact hint hooks/context.py showed, from context.json.
 struct ContextTip: Decodable {
     let at: String
     let tokens: Int
@@ -43,13 +43,13 @@ struct SamplePoint: Decodable {
     }
 }
 
-/// Session percent over the current 5-hour window, appended by usage_guard.py on every fetch.
+/// Session percent over the current 5-hour window, appended by sip.py on every fetch.
 struct SampleSeries: Decodable {
     let resets_at: String
     let points: [SamplePoint]
 }
 
-/// One account from config.json with the state files usage_guard.py keeps for it.
+/// One account from config.json with the state files sip.py keeps for it.
 struct Account {
     let name: String
     let creditsAllowed: Bool
@@ -100,10 +100,14 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ("pace", "speedometer", "paceChart"),
     ]
 
-    /// Sip.app lives in <root>/build, modules sit beside it, so the app works wherever the repo is cloned.
-    private let moduleDir = Bundle.main.bundleURL
+    /// Sip.app lives in <root>/build, so core/sip.py is found wherever the repo is cloned.
+    private let guardScript = Bundle.main.bundleURL
         .deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("claude-usage")
+        .appendingPathComponent("core/sip.py")
+    private let dataDir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Sip")
+    private let logFile = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/Sip/sip.log")
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let iso = ISO8601DateFormatter()
@@ -144,16 +148,16 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func file(_ name: String) -> URL {
-        moduleDir.appendingPathComponent(name)
+    private var configFile: URL {
+        dataDir.appendingPathComponent("config.json")
     }
 
     private func stateFile(_ account: String, _ name: String) -> URL {
-        moduleDir.appendingPathComponent("state/\(account)/\(name)")
+        dataDir.appendingPathComponent("state/\(account)/\(name)")
     }
 
     private func readConfig() throws -> [String: Any] {
-        let data = try Data(contentsOf: file("config.json"))
+        let data = try Data(contentsOf: configFile)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CocoaError(.propertyListReadCorrupt)
         }
@@ -174,7 +178,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loadError = nil
         do {
             let entries = try readConfig()["accounts"] as? [[String: Any]] ?? []
-            if entries.isEmpty { loadError = "config.json has no accounts, run usage_guard.py check to migrate it" }
+            if entries.isEmpty { loadError = "config.json has no accounts, run sip.py check to migrate it" }
             accounts = entries.compactMap { entry in
                 guard let name = entry["name"] as? String else { return nil }
                 var account = Account(name: name,
@@ -485,7 +489,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         config["accounts"] = entries
         let data = try JSONSerialization.data(withJSONObject: config,
                                               options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: file("config.json"), options: .atomic)
+        try data.write(to: configFile, options: .atomic)
         reload()
     }
 
@@ -635,7 +639,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let output = Pipe()
         let errors = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [file("usage_guard.py").path] + job.arguments
+        process.arguments = [guardScript.path] + job.arguments
         process.standardOutput = output
         process.standardError = errors
         process.terminationHandler = { [weak self] finished in
@@ -647,7 +651,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
             try process.run()
         } catch {
-            finishJob(status: -1, stdout: "", stderr: "cannot run usage_guard.py: \(error.localizedDescription)")
+            finishJob(status: -1, stdout: "", stderr: "cannot run sip.py: \(error.localizedDescription)")
         }
     }
 
@@ -660,7 +664,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if status != 0 {
             let command = job?.arguments.joined(separator: " ") ?? "command"
-            setFeedback("usage_guard.py \(command) failed: \(lastLine(stderr) ?? "exit \(status)")")
+            setFeedback("sip.py \(command) failed: \(lastLine(stderr) ?? "exit \(status)")")
         } else {
             job?.onSuccess?(lastLine(stdout) ?? "")
         }
@@ -669,11 +673,11 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openLog() {
-        NSWorkspace.shared.open(file("logs/guard.log"))
+        NSWorkspace.shared.open(logFile)
     }
 
     @objc private func openConfig() {
-        NSWorkspace.shared.open(file("config.json"))
+        NSWorkspace.shared.open(configFile)
     }
 
     private func date(_ value: String?) -> Date? {

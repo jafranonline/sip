@@ -7,8 +7,7 @@ import json
 import sys
 import time
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from usage_guard import DEFAULT_CONTEXT_WARN_TOKENS, CONFIG_FILE, log
+from sip import DEFAULT_CONTEXT_WARN_TOKENS, CONFIG_FILE, log
 
 YELLOW = "\033[33m"
 RESET = "\033[0m"

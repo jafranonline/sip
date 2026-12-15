@@ -21,16 +21,16 @@ A small macOS menu bar app for developers using Claude Code on a Claude subscrip
 ```sh
 git clone https://github.com/jafranonline/sip.git ~/Tools/sip
 cd ~/Tools/sip
-./install.sh            # first run creates claude-usage/config.json
-$EDITOR claude-usage/config.json
-./install.sh            # builds the app, loads the jobs, adds hooks and statusline
+scripts/install.sh      # first run creates ~/Library/Application Support/Sip/config.json
+$EDITOR ~/Library/Application\ Support/Sip/config.json
+scripts/install.sh      # builds the app, loads the jobs, adds hooks and statusline
 ```
 
-`./uninstall.sh` removes the jobs, hooks and statusline and unfreezes anything paused.
+`scripts/uninstall.sh` removes the jobs, hooks and statusline and unfreezes anything paused.
 
-After editing `config.json` later: changes to limits, alerts and `credits_allowed` apply on the next check. Start times are easiest to change from the Schedule submenu, which saves and reloads the schedule at once; after editing `start_times` by hand, add or remove any time in the menu or run `usage_guard.py schedule`. Adding or removing an account needs `./install.sh`.
+After editing `config.json` later: changes to limits, alerts and `credits_allowed` apply on the next check. Start times are easiest to change from the Schedule submenu, which saves and reloads the schedule at once; after editing `start_times` by hand, add or remove any time in the menu or run `python3 core/sip.py schedule`. Adding or removing an account needs `scripts/install.sh`.
 
-## Config (`claude-usage/config.json`)
+## Config (`~/Library/Application Support/Sip/config.json`)
 
 ```json
 {
@@ -62,7 +62,7 @@ An old single-account config is converted automatically the first time Sip reads
 
 ## Things to know
 
-- Usage comes from the endpoint behind Claude Code's `/usage` command, signed in with each account's own Claude Code login from the Keychain. It is undocumented and can change; failures show as "Last check failed" in the menu and in `claude-usage/logs/guard.log`.
+- Usage comes from the endpoint behind Claude Code's `/usage` command, signed in with each account's own Claude Code login from the Keychain. It is undocumented and can change; failures show as "Last check failed" in the menu and in `~/Library/Logs/Sip/sip.log`.
 - A freeze is a real `SIGSTOP`: a paused terminal doesn't respond until the reset, and a reply that was streaming errors and needs a retry.
 - Session starts and checks need the Mac awake and you logged in.
 - Install edits each account's `settings.json` (backup kept as `settings.json.sip-backup`): the pause and context hooks are added, other hooks are left alone. The statusline is installed only if you don't already have one.

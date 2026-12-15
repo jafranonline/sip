@@ -1,14 +1,14 @@
 #!/usr/bin/python3
-"""Sip claude-usage module: watch Claude plan usage per account, start sessions on schedule,
+"""Sip: watch Claude plan usage per account, start sessions on schedule,
 and keep Claude Code off usage credits.
 
-usage_guard.py start <account> [--now]  send "hi" if the account's 5-hour session is empty;
+sip.py start <account> [--now]  send "hi" if the account's 5-hour session is empty;
                                         skipped while schedule_paused unless --now (menu "Start session now")
-usage_guard.py check            scheduled every minute; per account fetches usage when due, alerts, pauses, resumes
-usage_guard.py refresh          fetch usage now for every account (menu "Refresh now")
-usage_guard.py schedule         rewrite the session-start agents from config.json (run by the menu after a schedule edit)
-usage_guard.py install          write and load all agents, hooks and statusline from config.json
-usage_guard.py uninstall        remove agents, hooks and statusline, resume anything paused
+sip.py check            scheduled every minute; per account fetches usage when due, alerts, pauses, resumes
+sip.py refresh          fetch usage now for every account (menu "Refresh now")
+sip.py schedule         rewrite the session-start agents from config.json (run by the menu after a schedule edit)
+sip.py install          write and load all agents, hooks and statusline from config.json
+sip.py uninstall        remove agents, hooks and statusline, resume anything paused
 """
 import datetime as dt
 import hashlib
@@ -26,17 +26,22 @@ import urllib.request
 from pathlib import Path
 from typing import List, Optional
 
-MODULE_DIR = Path(__file__).resolve().parent
-ROOT_DIR = MODULE_DIR.parent
-LOG_FILE = MODULE_DIR / "logs" / "guard.log"
-STATE_ROOT = MODULE_DIR / "state"
-CONFIG_FILE = MODULE_DIR / "config.json"
-EXAMPLE_CONFIG = MODULE_DIR / "config.example.json"
-HOOK_SCRIPT = MODULE_DIR / "hook.sh"
-CONTEXT_HOOK_SCRIPT = MODULE_DIR / "context_hook.py"
-STATUSLINE_SCRIPT = MODULE_DIR / "statusline.py"
-OWN_SCRIPT_SUFFIXES = ("claude-usage/hook.sh", "claude-usage/context_hook.py", "claude-usage/subagent_guard.py",
+CORE_DIR = Path(__file__).resolve().parent
+ROOT_DIR = CORE_DIR.parent
+DATA_DIR = Path.home() / "Library" / "Application Support" / "Sip"
+LOG_DIR = Path.home() / "Library" / "Logs" / "Sip"
+LOG_FILE = LOG_DIR / "sip.log"
+STATE_ROOT = DATA_DIR / "state"
+CONFIG_FILE = DATA_DIR / "config.json"
+EXAMPLE_CONFIG = CORE_DIR / "config.example.json"
+HOOK_SCRIPT = CORE_DIR / "hooks" / "pause_gate.sh"
+CONTEXT_HOOK_SCRIPT = CORE_DIR / "hooks" / "context.py"
+STATUSLINE_SCRIPT = CORE_DIR / "statusline.py"
+OWN_SCRIPT_SUFFIXES = ("core/hooks/pause_gate.sh", "core/hooks/context.py", "core/statusline.py",
+                       "claude-usage/hook.sh", "claude-usage/context_hook.py", "claude-usage/subagent_guard.py",
                        "claude-usage/statusline.py")
+LEGACY_DIR = ROOT_DIR / "claude-usage"
+LEGACY_LOG_NAMES = {"guard.log": "sip.log"}
 APP_BINARY = ROOT_DIR / "build" / "Sip.app" / "Contents" / "MacOS" / "Sip"
 AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
 LABEL_PREFIX = "dev.sip"
@@ -74,7 +79,7 @@ class UsageError(Exception):
 
 
 def log(event: str, **fields) -> None:
-    LOG_FILE.parent.mkdir(exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     parts = " ".join(f"{k}={json.dumps(v)}" for k, v in fields.items())
     with LOG_FILE.open("a") as fh:
@@ -111,6 +116,37 @@ def account_name_for(config_dir: str) -> str:
     return re.sub(r"[^a-z0-9-]+", "-", base).strip("-") or "default"
 
 
+def move_missing(source: Path, target: Path) -> List[str]:
+    """Move source (a file, or the entries of a directory) to target without overwriting anything there."""
+    if source.is_dir():
+        return [name for entry in sorted(source.iterdir()) for name in move_missing(entry, target / entry.name)]
+    if target.exists():
+        return []
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source.replace(target)
+    return [source.name]
+
+
+def migrate_repo_data() -> None:
+    """Move config, state and logs from the old <repo>/claude-usage folder into ~/Library; runs once."""
+    old_config = LEGACY_DIR / "config.json"
+    if CONFIG_FILE.exists() or not old_config.exists():
+        return
+    moved = move_missing(old_config, CONFIG_FILE)
+    moved += move_missing(LEGACY_DIR / "state", STATE_ROOT)
+    old_logs = LEGACY_DIR / "logs"
+    for entry in sorted(old_logs.iterdir()) if old_logs.is_dir() else []:
+        moved += move_missing(entry, LOG_DIR / LEGACY_LOG_NAMES.get(entry.name, entry.name))
+    shutil.rmtree(LEGACY_DIR / "__pycache__", ignore_errors=True)
+    for leftover in sorted(LEGACY_DIR.rglob("*"), reverse=True) + [LEGACY_DIR]:
+        if leftover.is_dir():
+            try:
+                leftover.rmdir()
+            except OSError:
+                pass
+    log("data_migrated", source=str(LEGACY_DIR), data=str(DATA_DIR), logs=str(LOG_DIR), moved=moved)
+
+
 def migrate_legacy(raw: dict) -> dict:
     """Wrap the old single-account config into accounts[0], drop Telegram keys, move state files per account."""
     config_dir = raw["claude_config_dir"]
@@ -125,7 +161,7 @@ def migrate_legacy(raw: dict) -> dict:
     write_json(CONFIG_FILE, config)
     moved = []
     for filename in LEGACY_STATE_FILES:
-        old = MODULE_DIR / filename
+        old = LEGACY_DIR / filename
         if old.exists():
             target = STATE_ROOT / name / filename
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -177,8 +213,9 @@ def validate_token_assist(raw: object) -> dict:
 
 
 def load_config() -> dict:
+    migrate_repo_data()
     if not CONFIG_FILE.exists():
-        sys.exit(f"{CONFIG_FILE} not found; copy config.example.json to config.json and edit it")
+        sys.exit(f"{CONFIG_FILE} not found; run scripts/install.sh to create it from the example")
     raw = read_json(CONFIG_FILE)
     if "accounts" not in raw and "claude_config_dir" in raw:
         raw = migrate_legacy(raw)
@@ -516,15 +553,15 @@ def send_hi(account: dict) -> str:
     try:
         result = subprocess.run([claude_binary(), "-p", "hi", "--model", "haiku", "--safe-mode", "--tools", "",
                                  "--system-prompt", "Reply with one word.", "--no-session-persistence"],
-                                cwd=MODULE_DIR, env=env, capture_output=True, text=True, timeout=180)
+                                cwd=CORE_DIR, env=env, capture_output=True, text=True, timeout=180)
     except (OSError, subprocess.TimeoutExpired) as exc:
         log("hi_failed", account=name, error=repr(exc))
         notify(account, "Sip", f"Session start failed: {exc}")
         sys.exit(f"session start failed: {exc}")
     if result.returncode != 0:
         log("hi_failed", account=name, code=result.returncode, stderr=result.stderr.strip()[-300:])
-        notify(account, "Sip", "Session start failed, see claude-usage/logs/guard.log")
-        sys.exit(f"session start failed (exit {result.returncode}), see claude-usage/logs/guard.log")
+        notify(account, "Sip", f"Session start failed, see {LOG_FILE}")
+        sys.exit(f"session start failed (exit {result.returncode}), see {LOG_FILE}")
     log("hi_sent", account=name)
     return "Session started"
 
@@ -624,7 +661,7 @@ def apply_settings(account: dict, enabled: bool, assist: dict) -> None:
     apply_subagent_model(account, settings, assist["subagent_model"] if enabled else None)
 
     statusline = settings.get("statusLine")
-    if enabled and statusline is None:
+    if enabled and (statusline is None or is_ours(statusline.get("command"))):
         settings["statusLine"] = {"type": "command",
                                   "command": f"/usr/bin/python3 {shlex.quote(str(STATUSLINE_SCRIPT))}"}
         log("statusline_installed", account=account["name"])
@@ -646,8 +683,8 @@ def agent_plist(label: str, args: list, schedule: dict) -> dict:
         "Label": label,
         "ProgramArguments": args,
         "EnvironmentVariables": {"PATH": f"{Path(claude_binary()).parent}:/usr/bin:/bin:/usr/sbin:/sbin"},
-        "StandardOutPath": str(MODULE_DIR / "logs" / "launchd.log"),
-        "StandardErrorPath": str(MODULE_DIR / "logs" / "launchd.log"),
+        "StandardOutPath": str(LOG_DIR / "launchd.log"),
+        "StandardErrorPath": str(LOG_DIR / "launchd.log"),
         **schedule,
     }
 
@@ -686,7 +723,7 @@ def load_agents(agents: dict) -> None:
 def schedule() -> None:
     config = load_config()
     agents = start_agents(config)
-    LOG_FILE.parent.mkdir(exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     unload_agents(f"{LABEL_PREFIX}.start.")
     load_agents(agents)
     log("scheduled", agents=sorted(agents))
@@ -694,7 +731,9 @@ def schedule() -> None:
 
 
 def install() -> None:
+    migrate_repo_data()
     if not CONFIG_FILE.exists():
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(EXAMPLE_CONFIG, CONFIG_FILE)
         sys.exit(f"created {CONFIG_FILE} from the example; edit it, then run install again")
     config = load_config()
@@ -709,7 +748,7 @@ def install() -> None:
         agents[f"{LABEL_PREFIX}.app"] = {"Label": f"{LABEL_PREFIX}.app",
                                          "ProgramArguments": [str(APP_BINARY)], "RunAtLoad": True}
 
-    LOG_FILE.parent.mkdir(exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     unload_agents(LEGACY_LABEL_PREFIX)
     unload_agents(LABEL_PREFIX)
     for account in config["accounts"]:
@@ -736,7 +775,7 @@ def uninstall() -> None:
 
 COMMANDS = {"check": check, "refresh": lambda: check(force=True), "schedule": schedule,
             "install": install, "uninstall": uninstall}
-USAGE = "usage: usage_guard.py start <account> [--now]|check|refresh|schedule|install|uninstall"
+USAGE = "usage: sip.py start <account> [--now]|check|refresh|schedule|install|uninstall"
 
 
 if __name__ == "__main__":
