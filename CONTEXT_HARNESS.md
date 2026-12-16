@@ -4,7 +4,7 @@ Shareable macOS menu bar app plus modules for Claude Code developers. The repo h
 
 - `app/` - `Sip.swift` (AppKit `NSStatusItem`, one block per account), `Info.plist`. Built to `build/Sip.app` (gitignored); finds `core/sip.py` relative to the bundle.
 - `core/`
-  - `sip.py` - `start <account>` | `check` (every 60 s, per account fetches when due: 5 min, 1 min at 90%+/paused) | `refresh` | `schedule` (rewrites start agents only) | `install` | `uninstall`. Alerts, credit guard (pause = SIGSTOP matching `claude` processes + `pause.json` flag; auto-resume at reset or when credits allowed). Migrates an old single-account config and the old `<repo>/claude-usage/` data folder (config, state, logs) into `~/Library` on first load.
+  - `sip.py` - `start <account>` | `check` (every 60 s, per account fetches when due: 5 min, 3 min at 90%+/paused; failures back off 2-30 min or Retry-After, stored as `retry_at` in usage.json) | `refresh` (forced, exits 1 with the errors so the menu shows them) | `schedule` (rewrites start agents only) | `install` | `uninstall`. Alerts, credit guard (pause = SIGSTOP matching `claude` processes + `pause.json` flag; auto-resume at reset or when credits allowed). Migrates an old single-account config and the old `<repo>/claude-usage/` data folder (config, state, logs) into `~/Library` on first load.
   - `statusline.py` - Claude Code statusLine: context tokens, 5-hour and weekly usage.
   - `hooks/pause_gate.sh <account>` - UserPromptSubmit/PreToolUse gate, exits 2 while `state/<account>/pause.json` exists.
   - `hooks/context.py <account>` - UserPromptSubmit nudges, never blocks: `/clear` hint after a `git commit|push` in the last turn once context >= `clear_hint_tokens` (once per commit), else `/compact` past `context_warn_tokens` (once per 40k band).
@@ -14,4 +14,4 @@ Shareable macOS menu bar app plus modules for Claude Code developers. The repo h
 
 Data (outside the repo): `~/Library/Application Support/Sip/config.json`, `state/<account>/{usage,pause,state,context,auto_compact,subagent_model,samples}.json`; `~/Library/Logs/Sip/sip.log` (every line carries `account=` where one applies) and `launchd.log`.
 
-LaunchAgents: `dev.sip.{app,check}` and `dev.sip.start.<account>`; install also removes any `dev.velocity.*`. Process match: `CLAUDE_CONFIG_DIR` in process env equals the account's `claude_config_dir` (absent = `~/.claude`).
+LaunchAgents: `dev.sip.{app,check}` and `dev.sip.start.<account>`; install also removes any `dev.velocity.*`. Process match: `CLAUDE_CONFIG_DIR` in process env (absent = `~/.claude`) equals the account's `claude_config_dir` or one of its `shared_config_dirs` (other dirs signed in to the same login; they get the hooks only). The token is the freshest keychain entry of the account's dir and the default one.

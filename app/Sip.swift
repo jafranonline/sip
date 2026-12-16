@@ -710,7 +710,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard account.cache?.session != nil else { return "?" }
         let stale = isStale(account) ? " ·?" : ""
-        guard let reset = sessionReset(account) else { return "idle\(stale)" }
+        guard let reset = sessionReset(account) else { return isStale(account) ? "?" : "idle" }
         return "\(sessionPercent(account))% · \(duration(reset.timeIntervalSinceNow))\(stale)"
     }
 
@@ -729,7 +729,9 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func sessionLine(_ account: Account) -> String {
-        guard let reset = sessionReset(account) else { return "Session: no active window" }
+        guard let reset = sessionReset(account) else {
+            return isStale(account) ? "Session: unknown, usage data is out of date" : "Session: no active window"
+        }
         return "Session \(sessionPercent(account))% · resets \(clock(reset, withDay: false)) (in \(duration(reset.timeIntervalSinceNow)))"
     }
 
