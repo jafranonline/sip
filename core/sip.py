@@ -42,6 +42,7 @@ OWN_SCRIPT_SUFFIXES = ("core/hooks/pause_gate.sh", "core/hooks/context.py", "cor
                        "claude-usage/statusline.py")
 LEGACY_DIR = ROOT_DIR / "claude-usage"
 LEGACY_LOG_NAMES = {"guard.log": "sip.log"}
+PYTHON_CANDIDATES = ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3")
 APP_BINARY = ROOT_DIR / "build" / "Sip.app" / "Contents" / "MacOS" / "Sip"
 AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
 LABEL_PREFIX = "dev.sip"
@@ -702,7 +703,7 @@ def apply_dir_settings(account: dict, config_dir: str, enabled: bool, assist: di
             del hooks[event]
     if enabled:
         pause_command = f"{shlex.quote(str(HOOK_SCRIPT))} {account['name']}"
-        context_command = f"/usr/bin/python3 {shlex.quote(str(CONTEXT_HOOK_SCRIPT))} {account['name']}"
+        context_command = f"{python_binary()} {shlex.quote(str(CONTEXT_HOOK_SCRIPT))} {account['name']}"
         hooks.setdefault("UserPromptSubmit", []).extend([hook_group(pause_command), hook_group(context_command)])
         hooks.setdefault("PreToolUse", []).append(hook_group(pause_command, "*"))
     if hooks:
@@ -725,7 +726,7 @@ def apply_owner_settings(account: dict, settings: dict, enabled: bool, assist: d
     statusline = settings.get("statusLine")
     if enabled and (statusline is None or is_ours(statusline.get("command"))):
         settings["statusLine"] = {"type": "command",
-                                  "command": f"/usr/bin/python3 {shlex.quote(str(STATUSLINE_SCRIPT))}"}
+                                  "command": f"{python_binary()} {shlex.quote(str(STATUSLINE_SCRIPT))}"}
         log("statusline_installed", account=account["name"])
     elif enabled and not is_ours(statusline.get("command")):
         log("statusline_kept_existing", account=account["name"], command=statusline.get("command"))
@@ -733,6 +734,11 @@ def apply_owner_settings(account: dict, settings: dict, enabled: bool, assist: d
     elif not enabled and statusline is not None and is_ours(statusline.get("command")):
         del settings["statusLine"]
         log("statusline_removed", account=account["name"])
+
+
+def python_binary() -> str:
+    """Prefers a python3 outside Xcode: the /usr/bin/python3 shim exits 69 after an Xcode update until its license is accepted."""
+    return next(p for p in PYTHON_CANDIDATES if os.access(p, os.X_OK))
 
 
 def agent_plist(label: str, args: list, schedule: dict) -> dict:
@@ -747,7 +753,7 @@ def agent_plist(label: str, args: list, schedule: dict) -> dict:
 
 
 def start_agents(config: dict) -> dict:
-    script = ["/usr/bin/python3", str(Path(__file__).resolve())]
+    script = [python_binary(), str(Path(__file__).resolve())]
     agents = {}
     for account in config["accounts"]:
         if account["start_times"]:
@@ -798,7 +804,7 @@ def install() -> None:
         missing = [d for d in guarded_dirs(account) if not Path(d).is_dir()]
         if missing:
             sys.exit(f"account {account['name']}: config dir does not exist: {', '.join(missing)}")
-    script = ["/usr/bin/python3", str(Path(__file__).resolve())]
+    script = [python_binary(), str(Path(__file__).resolve())]
     check_label = f"{LABEL_PREFIX}.check"
     agents = {check_label: agent_plist(check_label, script + ["check"], {"StartInterval": 60, "RunAtLoad": True})}
     agents.update(start_agents(config))

@@ -14,4 +14,6 @@ Shareable macOS menu bar app plus modules for Claude Code developers. The repo h
 
 Data (outside the repo): `~/Library/Application Support/Sip/config.json`, `state/<account>/{usage,pause,state,context,auto_compact,subagent_model,samples}.json`; `~/Library/Logs/Sip/sip.log` (every line carries `account=` where one applies) and `launchd.log`.
 
+Interpreter: first of `/opt/homebrew/bin/python3`, `/usr/local/bin/python3`, `/usr/bin/python3` (the last is the Xcode shim, dead after an Xcode update until the license is accepted); same list in `sip.py`, `Sip.swift`, `scripts/`.
+
 LaunchAgents: `dev.sip.{app,check}` and `dev.sip.start.<account>`; install also removes any `dev.velocity.*`. Process match: `CLAUDE_CONFIG_DIR` in process env (absent = `~/.claude`) equals the account's `claude_config_dir` or one of its `shared_config_dirs` (other dirs signed in to the same login; they get the hooks only). The token is the freshest keychain entry of the account's dir and the default one.

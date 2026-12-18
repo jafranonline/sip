@@ -12,6 +12,7 @@ struct UsageCache: Decodable {
     let session: Limit?
     let weekly: Limit?
     let error: String?
+    let retry_at: String?
 }
 
 /// Written by sip.py while Claude Code is frozen at a limit.
@@ -89,6 +90,11 @@ enum ConfigEditError: LocalizedError {
 @MainActor
 final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static let staleAfter: TimeInterval = 15 * 60
+    /// A retry this far overdue means the check agent itself is not running.
+    static let retryGrace: TimeInterval = 5 * 60
+    /// Same order as sip.py: the /usr/bin/python3 shim stops working after an Xcode update until its license is accepted.
+    static let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/python3"
     static let redFromPercent = 90
     static let sessionHours = 5.0
     static let minPaceElapsed: TimeInterval = 10 * 60
@@ -638,7 +644,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let process = Process()
         let output = Pipe()
         let errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.executableURL = URL(fileURLWithPath: Self.python)
         process.arguments = [guardScript.path] + job.arguments
         process.standardOutput = output
         process.standardError = errors
@@ -689,6 +695,13 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return Date().timeIntervalSince(fetched) > Self.staleAfter
     }
 
+    /// Stale data with no backoff retry still pending: nothing is going to refresh it.
+    private func checkStopped(_ account: Account) -> Bool {
+        guard isStale(account) else { return false }
+        guard let retry = date(account.cache?.retry_at) else { return true }
+        return Date().timeIntervalSince(retry) > Self.retryGrace
+    }
+
     /// Session reset in the future, or nil when no window is running.
     private func sessionReset(_ account: Account) -> Date? {
         guard let reset = date(account.cache?.session?.resets_at), reset > Date() else { return nil }
@@ -709,7 +722,7 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return compact ? "paused" : "paused · \(duration(until.timeIntervalSinceNow))"
         }
         guard account.cache?.session != nil else { return "?" }
-        let stale = isStale(account) ? " ·?" : ""
+        let stale = isStale(account) ? (compact ? " ?" : " · stale") : ""
         guard let reset = sessionReset(account) else { return isStale(account) ? "?" : "idle" }
         return "\(sessionPercent(account))% · \(duration(reset.timeIntervalSinceNow))\(stale)"
     }
@@ -787,6 +800,9 @@ final class Sip: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func failureText(_ account: Account) -> String? {
         if let cacheError = account.cacheError { return cacheError }
+        if checkStopped(account), let fetched = date(account.cache?.fetched_at) {
+            return "No update for \(duration(Date().timeIntervalSince(fetched))): the background check is not running, see launchd.log"
+        }
         if let error = account.cache?.error { return "Last check failed: \(error)" }
         return account.contextError ?? account.samplesError
     }
